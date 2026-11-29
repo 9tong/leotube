@@ -33,6 +33,22 @@ final class PageLoader {
         isLoading = false
     }
 
+    /// Like `load`, for lists that also change elsewhere (the library): what
+    /// is cached shows at once, then is brought up to date unless it was
+    /// loaded moments ago.
+    func loadFresh(_ app: AppModel, target: BrowseTarget) async {
+        await load(app, target: target)
+        let age = app.cachedPageAge(target)
+        guard loadedTarget == target, let old = page, age > 30,
+              let new = try? await app.page(target, force: true), loadedTarget == target, !Task.isCancelled else { return }
+        // Nothing new: keep the items loaded by scrolling.
+        func ids(_ s: Shelf) -> [String?] { s.items.map { $0.browse?.browseId ?? $0.videoId } }
+        let unchanged = age.isFinite && old.shelves.count == new.shelves.count && zip(old.shelves, new.shelves).allSatisfy {
+            ids($0).starts(with: ids($1)) && ($1.continuation != nil || $0.items.count == $1.items.count)
+        }
+        if !unchanged { withAnimation(.easeOut(duration: 0.25)) { page = new } }
+    }
+
     /// Fetches the next page of shelves (Home feed etc.).
     func loadMore(_ app: AppModel) async {
         guard let token = page?.continuation, !isLoadingMore else { return }

@@ -282,6 +282,8 @@ private struct LibraryPage<Content: View>: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: TaskKey(target: target, session: app.sessionID)) { await loader.load(app, target: target) }
+        .task(id: TaskKey(target: target, session: app.sessionID, revision: app.libraryRevision)) {
+            await loader.loadFresh(app, target: target)
+        }
     }
 }

@@ -115,6 +115,8 @@ struct HomeView: View {
 struct TaskKey: Hashable {
     var target: BrowseTarget
     var session: UUID
+    /// Set by library lists, which change while the app is running.
+    var revision = 0
 }
 
 /// Mood filter chips on Liquid Glass.

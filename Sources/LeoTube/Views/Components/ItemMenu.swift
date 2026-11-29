@@ -33,8 +33,11 @@ struct ItemMenu: View {
                 if app.requireSignIn() { app.player.toggleLike(item) }
             }
         }
-        if item.kind.isCollection, let pid = item.play?.playlistId ?? item.playlistId {
-            Button("Save to Library", systemImage: "plus.circle") { app.setSaved(true, playlistId: pid, title: item.title) }
+        if item.kind.isCollection, item.savedID != nil || item.browse != nil {
+            let saved = item.savedID.flatMap { app.savedChanges[$0] } ?? false
+            Button(saved ? "Remove from Library" : "Save to Library", systemImage: saved ? "minus.circle" : "plus.circle") {
+                app.setSaved(!saved, item: item)
+            }
         }
         Divider()
         if let artist = item.artists.first(where: { $0.browseId != nil }), item.kind != .artist {

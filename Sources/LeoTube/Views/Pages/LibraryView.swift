@@ -65,9 +65,9 @@ struct LibraryView: View {
             .padding(.bottom, 40)
         }
         .background(alignment: .top) { PageGlow(color: Color(red: 0.2, green: 0.7, blue: 0.6)) }
-        .task(id: TaskKey(target: BrowseTarget(browseId: tab.browseId), session: app.sessionID)) {
+        .task(id: TaskKey(target: BrowseTarget(browseId: tab.browseId), session: app.sessionID, revision: app.libraryRevision)) {
             guard app.auth.isSignedIn else { return }
-            await loader.load(app, target: BrowseTarget(browseId: tab.browseId))
+            await loader.loadFresh(app, target: BrowseTarget(browseId: tab.browseId))
         }
     }
 

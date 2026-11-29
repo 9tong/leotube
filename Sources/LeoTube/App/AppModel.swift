@@ -84,6 +84,12 @@ final class AppModel {
     var contentLanguage: String { didSet { applyLocale() } }
     var contentRegion: String { didSet { applyLocale() } }
 
+    /// What was saved, removed, subscribed to or unsubscribed from here, by
+    /// playlist or channel ID: pages loaded before that still say otherwise.
+    private(set) var savedChanges: [String: Bool] = [:]
+    /// Bumped when the library changes, so an open library list reloads.
+    private(set) var libraryRevision = 0
+
     @ObservationIgnored private var pageCache: [BrowseTarget: (page: BrowsePage, date: Date)] = [:]
     @ObservationIgnored private var toastTask: Task<Void, Never>?
 
@@ -310,6 +316,7 @@ final class AppModel {
 
     func invalidateCaches() {
         pageCache.removeAll()
+        savedChanges = [:]
         sessionID = UUID()
     }
 
@@ -323,6 +330,21 @@ final class AppModel {
     }
 
     func cachedPage(_ target: BrowseTarget) -> BrowsePage? { pageCache[target]?.page }
+
+    /// Seconds since the page was fetched; infinite when it is known to be out of date.
+    func cachedPageAge(_ target: BrowseTarget) -> TimeInterval {
+        guard let c = pageCache[target], c.date != .distantPast else { return .infinity }
+        return Date().timeIntervalSince(c.date)
+    }
+
+    /// Makes the library lists load again. Their old contents stay on screen
+    /// until the new ones arrive.
+    private func libraryChanged() {
+        for target in pageCache.keys where LibraryTab.allCases.contains(where: { $0.browseId == target.browseId }) {
+            pageCache[target]?.date = .distantPast
+        }
+        libraryRevision += 1
+    }
 
     // MARK: - Navigation
 
@@ -406,22 +428,54 @@ final class AppModel {
 
     func setSaved(_ saved: Bool, playlistId: String, title: String) {
         guard requireSignIn() else { return }
+        let before = savedChanges[playlistId]
+        savedChanges[playlistId] = saved
         Task {
             do {
                 try await client.setSaved(playlistId: playlistId, saved)
                 showToast(saved ? "Added “\(title)” to your library" : "Removed “\(title)” from your library")
+                libraryChanged()
                 await refreshLibraryPlaylists()
-            } catch { showToast(error.localizedDescription) }
+                // The lists can trail the change by a moment.
+                try? await Task.sleep(for: .seconds(3))
+                libraryChanged()
+                await refreshLibraryPlaylists()
+            } catch {
+                savedChanges[playlistId] = before
+                showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    /// Saves an album or playlist known only by its card. Some cards (the top
+    /// search result) don't carry the playlist ID; the album's page does.
+    func setSaved(_ saved: Bool, item: MediaItem) {
+        guard requireSignIn() else { return }
+        if let pid = item.savedID {
+            setSaved(saved, playlistId: pid, title: item.title)
+        } else if let target = item.browse {
+            Task {
+                do {
+                    guard let pid = try await page(target).header?.playlistId else { throw YTMusicError.invalidResponse }
+                    setSaved(saved, playlistId: pid, title: item.title)
+                } catch { showToast(error.localizedDescription) }
+            }
         }
     }
 
     func setSubscribed(_ subscribed: Bool, channelId: String, name: String) {
         guard requireSignIn() else { return }
+        let before = savedChanges[channelId]
+        savedChanges[channelId] = subscribed
         Task {
             do {
                 try await client.setSubscribed(channelId: channelId, subscribed)
                 showToast(subscribed ? "Subscribed to \(name)" : "Unsubscribed from \(name)")
-            } catch { showToast(error.localizedDescription) }
+                libraryChanged()
+            } catch {
+                savedChanges[channelId] = before
+                showToast(error.localizedDescription)
+            }
         }
     }
 

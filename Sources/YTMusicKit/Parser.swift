@@ -411,10 +411,13 @@ public enum Parser {
         else if browseId.hasPrefix("MPSP") { kind = .podcast }
         else { kind = .playlist }
 
-        var play: WatchTarget?, shuffle: WatchTarget?, radio: WatchTarget?, saved: Bool?
+        var play: WatchTarget?, shuffle: WatchTarget?, radio: WatchTarget?, saved: Bool?, saveID: String?
         for b in h["buttons"].array {
             if let p = watchTarget(b.path("musicPlayButtonRenderer.playNavigationEndpoint")) { play = p }
-            if b["toggleButtonRenderer"].exists { saved = b.path("toggleButtonRenderer.isToggled").bool }
+            if let t = b["toggleButtonRenderer"].nonNull {
+                saved = t["isToggled"].bool
+                saveID = t.first("likeEndpoint").path("target.playlistId").string
+            }
             for m in b.path("menuRenderer.items").array {
                 let n = m["menuNavigationItemRenderer"]
                 switch n.path("icon.iconType").string {
@@ -431,7 +434,7 @@ public enum Parser {
         }
         let authorArt = h["straplineThumbnail"].exists ? artwork(h["straplineThumbnail"]) :
             (h["facepile"].exists ? artwork(h["facepile"]) : nil)
-        var pid = play?.playlistId
+        var pid = saveID ?? play?.playlistId
         if pid == nil, browseId.hasPrefix("VL") { pid = String(browseId.dropFirst(2)) }
         return PageHeader(kind: kind, title: h["title"].text ?? "", subtitle: h["subtitle"].text,
                           secondSubtitle: h["secondSubtitle"].text,

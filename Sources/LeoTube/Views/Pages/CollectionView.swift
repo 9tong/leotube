@@ -8,7 +8,6 @@ struct CollectionView: View {
     let loader: PageLoader
     @State private var tint: Color = .gray
     @State private var expandedDescription = false
-    @State private var saved: Bool?
     @State private var confirmDelete = false
     @State private var width: CGFloat = 1000
 
@@ -171,11 +170,10 @@ struct CollectionView: View {
             .keyboardShortcut(.return, modifiers: [])
             GlassIconButton(systemName: "shuffle", size: 44, help: "Shuffle") { playAll(shuffled: true) }
             if let pid = header.playlistId, !header.isEditable {
-                let isSaved = saved ?? header.saved ?? false
+                let isSaved = app.savedChanges[pid] ?? header.saved ?? false
                 GlassIconButton(systemName: isSaved ? "checkmark" : "plus", size: 44,
                                 tint: isSaved ? Theme.accent.opacity(0.7) : nil,
                                 help: isSaved ? "Remove from Library" : "Save to Library") {
-                    saved = !isSaved
                     app.setSaved(!isSaved, playlistId: pid, title: header.title)
                 }
             }

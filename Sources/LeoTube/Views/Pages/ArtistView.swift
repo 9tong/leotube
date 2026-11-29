@@ -5,7 +5,6 @@ struct ArtistView: View {
     @Environment(AppModel.self) private var app
     let target: BrowseTarget
     let loader: PageLoader
-    @State private var subscribed: Bool?
     @State private var tint: Color = .gray
 
     private var page: BrowsePage { loader.page ?? BrowsePage() }
@@ -123,10 +122,9 @@ struct ArtistView: View {
                 .glassEffect(.regular.interactive(), in: Capsule())
             }
             if let channel = header.channelId {
-                let isSub = subscribed ?? header.subscribed ?? false
+                let isSub = app.savedChanges[channel] ?? header.subscribed ?? false
                 if isSub {
                     Button {
-                        subscribed = false
                         app.setSubscribed(false, channelId: channel, name: header.title)
                     } label: {
                         Label("Subscribed", systemImage: "checkmark")
@@ -137,7 +135,6 @@ struct ArtistView: View {
                     .glassEffect(.regular.interactive(), in: Capsule())
                 } else {
                     Button("Subscribe") {
-                        subscribed = true
                         app.setSubscribed(true, channelId: channel, name: header.title)
                     }
                     .buttonStyle(AccentCapsuleStyle())

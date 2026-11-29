@@ -154,6 +154,14 @@ public struct MediaItem: Identifiable, Hashable, Sendable, Codable {
         return parts.reduce(0) { $0 * 60 + $1 }
     }
 
+    /// The playlist ID that saves this album or playlist to the library, when
+    /// the card carries it.
+    public var savedID: String? {
+        guard kind.isCollection else { return nil }
+        if let b = browse?.browseId, b.hasPrefix("VL") { return String(b.dropFirst(2)) }
+        return play?.playlistId ?? playlistId
+    }
+
     /// Artist page link of the primary artist, if any.
     public var primaryArtistId: String? { artists.first(where: { $0.browseId != nil })?.browseId }
 }
