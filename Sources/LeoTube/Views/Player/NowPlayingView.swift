@@ -1,13 +1,19 @@
 import SwiftUI
 import YTMusicKit
 
-/// Immersive full-window player: a turntable, the controls and the playlist.
+/// Immersive full-window player: a turntable or a cassette player, the
+/// controls, the library and the playlist.
 struct NowPlayingView: View {
     @Environment(AppModel.self) private var app
     @State private var tint: Color = Theme.accent
     /// Closed each time the page opens. Next to the turntable in wide windows,
     /// over it in narrow ones.
     @State private var panel: Panel? = ProcessInfo.processInfo.environment["LEOTUBE_DEBUG_NOWPLAYING_PANEL"].flatMap { Panel(rawValue: $0.replacingOccurrences(of: "-open", with: "")) }
+
+    /// The style the page opened with (nil = not open yet). A cassette player
+    /// picked after that gets its tape put in.
+    @State private var openedStyle: NowPlayingStyle?
+    @State private var switchedStyle = false
 
     private enum Panel: String {
         case queue, library
@@ -60,8 +66,10 @@ struct NowPlayingView: View {
         }
         .environment(\.colorScheme, .dark)
         .dominantColor(of: p.current?.artwork, into: $tint)
+        .onChange(of: app.nowPlayingStyle) { switchedStyle = true }
         .onExitCommand { if let panel { toggle(panel) } else { close() } }
         .onAppear {
+            openedStyle = app.nowPlayingStyle
             if app.inspectorTab == .related { app.inspectorTab = .queue }
         }
     }
@@ -73,10 +81,24 @@ struct NowPlayingView: View {
         let compact = height < 700
         let chrome: CGFloat = compact ? 290 : 372
         let deckHeight = max(150, min(height - chrome, 640))
+        // Both players share one aspect ratio, so the page doesn't move.
         let deckWidth = min(width, deckHeight * Turntable.aspectRatio)
         let textWidth = min(max(deckWidth, 380), width)
         return VStack(spacing: compact ? 16 : 24) {
-            Turntable()
+            ZStack {
+                switch app.nowPlayingStyle {
+                case .turntable:
+                    Turntable().transition(Self.styleTransition)
+                case .cassette:
+                    CassettePlayer(insertsFirstTape: switchedStyle || openedStyle == .turntable, onEject: { opened in
+                        withAnimation(.smooth(duration: 0.45)) {
+                            if opened { panel = .library } else if panel == .library { panel = nil }
+                        }
+                    })
+                    .transition(Self.styleTransition)
+                }
+            }
+                .animation(.smooth(duration: 0.4), value: app.nowPlayingStyle)
                 .frame(width: deckWidth, height: deckWidth / Turntable.aspectRatio)
                 .padding(.bottom, compact ? 6 : 14)
             if let item = p.current {
@@ -132,11 +154,12 @@ struct NowPlayingView: View {
                         Text("PLAYING FROM").font(.system(size: 10, weight: .bold)).tracking(1).foregroundStyle(.secondary)
                         Text(source).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                     }
-                    .padding(.horizontal, 108)
+                    .padding(.horizontal, 160)
                 }
                 HStack(spacing: 10) {
                     GlassIconButton(systemName: "chevron.down", size: 40, help: "Close (Esc)") { close() }
                     Spacer()
+                    styleMenu
                     panelButton(.library, "square.stack.fill", "Library and Playlists")
                     panelButton(.queue, "list.bullet", "Up Next")
                 }
@@ -150,6 +173,28 @@ struct NowPlayingView: View {
         GlassIconButton(systemName: symbol, size: 40, tint: panel == which ? Theme.accent.opacity(0.7) : nil,
                         help: panel == which ? "Hide \(name)" : name) { toggle(which) }
     }
+
+    private var styleMenu: some View {
+        Menu {
+            Picker("Now Playing Style", selection: Binding(get: { app.nowPlayingStyle }, set: { app.nowPlayingStyle = $0 })) {
+                ForEach(NowPlayingStyle.allCases) { Label($0.title, systemImage: $0.symbol).tag($0) }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Image(systemName: app.nowPlayingStyle.symbol)
+                .font(.system(size: 16.8, weight: .semibold))
+                .frame(width: 40, height: 40)
+                .contentShape(Circle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .glassEffect(.regular.interactive(), in: Circle())
+        .help("Now Playing Style")
+    }
+
+    private static let styleTransition = AnyTransition.scale(scale: 0.94).combined(with: .opacity)
 
     private func toggle(_ which: Panel) {
         withAnimation(.smooth(duration: 0.45)) { panel = panel == which ? nil : which }

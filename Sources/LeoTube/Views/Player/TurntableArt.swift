@@ -1,13 +1,24 @@
 import AppKit
 import ImageIO
 
-/// Where everything on the turntable sits, in a fixed 1000 × 760 design space
-/// (y pointing down). The view scales the whole stage to fit. The rendered
-/// images in Resources/Turntable are built on the same numbers.
+/// Where everything on the turntable sits, in its own units (x right, y
+/// towards the front, z up from the top of the deck). It stands on a table and
+/// is seen through `view` on a 1000 × 760 stage, which the view scales to fit.
+/// The rendered images in Resources/Turntable are built on the same numbers
+/// (scripts/render-turntable.swift).
 enum TurntableGeometry {
     static let size = CGSize(width: 1000, height: 760)
-    /// Room around the deck's bitmap for its shadow.
-    static let deckMargin: CGFloat = 90
+
+    /// 45° above, turned 20° so the side under the arm shows.
+    static let view = ObliqueCamera(size: size, turn: 20 * .pi / 180, elevation: 45 * .pi / 180, zoom: 0.78,
+                                    sceneCenter: SIMD3(520, 394.8, -46))
+
+    /// Heights of the planes the moving parts lie in.
+    static let platterTop: CGFloat = 8
+    static let recordTop: CGFloat = 14.2
+    static let matTop: CGFloat = 11
+    static let armPlane: CGFloat = 54
+    static let led = CGPoint(x: 944, y: 700)
 
     static let spindle = CGPoint(x: 390, y: 380)
     static let platterRadius: CGFloat = 346
@@ -38,6 +49,13 @@ enum TurntableGeometry {
     }
 
     static let restAngle: CGFloat = 4.5 * .pi / 180
+
+    /// The arm is rendered every 3° (see TurntableArt.arms).
+    static let armStep: CGFloat = 3 * .pi / 180
+    static let armSprites = 17
+    static func armSprite(for angle: CGFloat) -> Int { min(max(Int((angle / armStep).rounded()) - 1, 0), armSprites - 1) }
+    /// The angle halfway between sprite `i` and the next.
+    static func armSpriteBoundary(after i: Int) -> CGFloat { (CGFloat(i) + 1.5) * armStep }
 }
 
 /// The turntable's images. The photographic ones are rendered offline by
@@ -45,73 +63,78 @@ enum TurntableGeometry {
 /// the label and slight unevenness turn. `static let` makes loading lazy and
 /// thread-safe.
 enum TurntableArt {
-    private static let scale: CGFloat = 1.7
+    static let scale: CGFloat = 1.7
     private typealias G = TurntableGeometry
 
-    static let deck: CGImage = drawDeck()
-    static let platter: CGImage = rendered("platter")
+    /// Everything that doesn't move, with its shadow on the table, as seen
+    /// by the camera.
+    static let deck: CGImage = rendered("deck")
+    /// The record, as seen by the camera, in the plane of its top.
     static let record: CGImage = rendered("record")
-    static let arm: CGImage = rendered("arm")
+    /// The tip of the spindle above a record, in the same plane.
+    static let spindle: CGImage = rendered("spindle")
+    /// The arm every 3° from 3° to 51°, in its own frame on its plane.
+    static let arms: [CGImage] = (0..<G.armSprites).map { rendered("arm-\(3 * ($0 + 1))") }
     static let armShadow: CGImage = rendered("arm-shadow")
     static let platterMarks: CGImage = drawPlatterMarks()
     static let unevenness: CGImage = drawUnevenness()
     static let labelShade: CGImage = drawLabelShade()
     static let discShadow: CGImage = drawDiscShadow()
-    static let spindleCap: CGImage = drawSpindle()
 
     /// Loads and draws everything ahead of time, off the main thread, so
     /// opening Now Playing doesn't drop frames.
     static func prewarm() {
         Task.detached(priority: .utility) {
-            _ = (deck, platter, record, arm, armShadow, platterMarks, unevenness, labelShade, discShadow, spindleCap)
+            _ = (deck, record, spindle, arms, armShadow, platterMarks, unevenness, labelShade, discShadow)
         }
     }
 
-    // Image sizes, shared with the layers that show them.
+    // Image frames and sizes, shared with the layers that show them. Frames
+    // of rendered images are in the units they were rendered in.
+    static let deckFrame = CGRect(x: -80, y: -60, width: 1160, height: 880)       // on the stage
+    static let recordFrame = CGRect(x: 50, y: 40, width: 680, height: 680)       // on the record's plane
+    static let spindleFrame = CGRect(x: 370, y: 350, width: 40, height: 48)      // on the record's plane
+    static let armFrame = CGRect(x: -62, y: -186, width: 144, height: 774)       // around the pivot
     static let platterSize = CGSize(width: 712, height: 712)
     static let discSize = CGSize(width: 664, height: 664)
     static let discShadowSize = CGSize(width: 820, height: 820)
-    static let armSize = CGSize(width: 180, height: 760)
     static let armShadowSize = CGSize(width: 600, height: 1160)
-    /// The pivot's position inside the arm's images.
-    static let armPivot = CGPoint(x: 90, y: 185)
     static let armShadowPivot = CGPoint(x: 300, y: 400)
-    static let spindleSize = CGSize(width: 30, height: 30)
     static let labelSize = CGSize(width: 264, height: 264)
     static let deckCornerRadius: CGFloat = 54
 
-    private static func rendered(_ name: String) -> CGImage {
+    static func rendered(_ name: String, in directory: String = "Turntable") -> CGImage {
         // Decoded now, not on the first frame that shows it.
         let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
-        if let url = Bundle.main.url(forResource: name, withExtension: "heic", subdirectory: "Turntable"),
+        if let url = Bundle.main.url(forResource: name, withExtension: "heic", subdirectory: directory),
            let source = CGImageSourceCreateWithURL(url as CFURL, nil),
            let image = CGImageSourceCreateImageAtIndex(source, 0, options) {
             return image
         }
-        NSLog("[turntable] %@ is missing from the app bundle (build with scripts/build-app.sh)", name)
+        NSLog("[player] %@ is missing from the app bundle (build with scripts/build-app.sh)", name)
         return render(CGSize(width: 1, height: 1)) { _ in }
     }
 
     // MARK: - Helpers
 
-    private static let space = CGColorSpace(name: CGColorSpace.sRGB)!
+    static let space = CGColorSpace(name: CGColorSpace.sRGB)!
 
-    private static func gray(_ w: CGFloat, _ a: CGFloat = 1) -> CGColor {
+    static func gray(_ w: CGFloat, _ a: CGFloat = 1) -> CGColor {
         CGColor(colorSpace: space, components: [w, w, w, a])!
     }
 
-    private static func rgb(_ hex: UInt32, _ a: CGFloat = 1) -> CGColor {
+    static func rgb(_ hex: UInt32, _ a: CGFloat = 1) -> CGColor {
         CGColor(colorSpace: space, components: [CGFloat((hex >> 16) & 0xFF) / 255, CGFloat((hex >> 8) & 0xFF) / 255,
                                                 CGFloat(hex & 0xFF) / 255, a])!
     }
 
-    private static func gradient(_ stops: [(CGFloat, CGColor)]) -> CGGradient {
+    static func gradient(_ stops: [(CGFloat, CGColor)]) -> CGGradient {
         CGGradient(colorsSpace: space, colors: stops.map(\.1) as CFArray, locations: stops.map(\.0))!
     }
 
     /// Renders into a bitmap with y pointing down. Shadow offsets ignore the
     /// context's transform, so they go through `shadow(_:dy:blur:color:)`.
-    private static func render(_ size: CGSize, scale: CGFloat = scale, _ draw: (CGContext) -> Void) -> CGImage {
+    static func render(_ size: CGSize, scale: CGFloat = scale, _ draw: (CGContext) -> Void) -> CGImage {
         let w = Int(size.width * scale), h = Int(size.height * scale)
         let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: space,
                             bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
@@ -122,11 +145,11 @@ enum TurntableArt {
         return ctx.makeImage()!
     }
 
-    private static func shadow(_ ctx: CGContext, dx: CGFloat = 0, dy: CGFloat, blur: CGFloat, color: CGColor) {
+    static func shadow(_ ctx: CGContext, dx: CGFloat = 0, dy: CGFloat, blur: CGFloat, color: CGColor) {
         ctx.setShadow(offset: CGSize(width: dx * scale, height: -dy * scale), blur: blur * scale, color: color)
     }
 
-    private static func circle(_ c: CGPoint, _ r: CGFloat) -> CGRect {
+    static func circle(_ c: CGPoint, _ r: CGFloat) -> CGRect {
         CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)
     }
 
@@ -134,7 +157,7 @@ enum TurntableArt {
         CGContextDrawConicGradient(ctx, g, center, angle)
     }
 
-    private static func fillCircle(_ ctx: CGContext, _ c: CGPoint, _ r: CGFloat, linear g: CGGradient,
+    static func fillCircle(_ ctx: CGContext, _ c: CGPoint, _ r: CGFloat, linear g: CGGradient,
                                    from a: CGPoint, to b: CGPoint) {
         ctx.saveGState()
         ctx.addEllipse(in: circle(c, r)); ctx.clip()
@@ -143,27 +166,11 @@ enum TurntableArt {
     }
 
     /// Repeatable noise, so the art looks the same every launch.
-    private struct Noise {
+    struct Noise {
         var state: UInt64
         mutating func next() -> CGFloat {
             state = state &* 6364136223846793005 &+ 1442695040888963407
             return CGFloat(state >> 40) / CGFloat(1 << 24)
-        }
-    }
-
-    // MARK: - Deck
-
-    /// The rendered deck with its shadow on the page.
-    private static func drawDeck() -> CGImage {
-        let m = G.deckMargin
-        let size = CGSize(width: G.size.width + m * 2, height: G.size.height + m * 2)
-        let image = rendered("deck")
-        return render(size) { ctx in
-            ctx.saveGState()
-            shadow(ctx, dy: 30, blur: 64, color: gray(0, 0.6))
-            ctx.translateBy(x: 0, y: size.height); ctx.scaleBy(x: 1, y: -1)
-            ctx.draw(image, in: CGRect(origin: .zero, size: size))
-            ctx.restoreGState()
         }
     }
 
@@ -246,18 +253,6 @@ enum TurntableArt {
             }
             ctx.restoreGState()
             ctx.setFillColor(gray(0.05)); ctx.fillEllipse(in: circle(c, 8))
-        }
-    }
-
-    private static func drawSpindle() -> CGImage {
-        render(spindleSize, scale: 3) { ctx in
-            let c = CGPoint(x: 15, y: 15)
-            ctx.saveGState()
-            ctx.setShadow(offset: CGSize(width: 4, height: -6), blur: 8, color: gray(0, 0.6))
-            ctx.setFillColor(rgb(0xB8BBC0)); ctx.fillEllipse(in: circle(c, 7))
-            ctx.restoreGState()
-            fillCircle(ctx, c, 7, linear: gradient([(0, gray(1)), (0.5, rgb(0xC3C6CB)), (1, rgb(0x6E7177))]),
-                       from: CGPoint(x: 9, y: 9), to: CGPoint(x: 21, y: 21))
         }
     }
 }

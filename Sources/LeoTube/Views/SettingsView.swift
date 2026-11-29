@@ -31,6 +31,10 @@ struct SettingsView: View {
                     ForEach(AppearanceMode.allCases) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
+                Picker("Now Playing style", selection: $app.nowPlayingStyle) {
+                    ForEach(NowPlayingStyle.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
             }
             Section {
                 TextField("Language (hl)", text: $app.contentLanguage)

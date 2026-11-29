@@ -1,9 +1,10 @@
 // Renders the Now Playing turntable's images with a small GPU path tracer.
-// Usage: swiftc -O scripts/render-turntable.swift -o /tmp/rt && /tmp/rt Resources/Turntable [samples]
+// Usage: swiftc -O scripts/render-turntable.swift -o /tmp/rt && /tmp/rt Resources/Turntable [samples] [preview]
 //
-// The scene is built from signed distance functions in the same 1000 × 760
-// space as TurntableGeometry (x right, y down, z towards the viewer) and lit by
-// softboxes. Only run this to change how the turntable looks.
+// The scene is built from signed distance functions in TurntableGeometry's
+// units (x right, y towards the front, z up), stands on a table and is lit by
+// softboxes. The camera looks down at 45° with a parallel projection, as in
+// TurntableGeometry. Only run this to change how the turntable looks.
 import AppKit
 import ImageIO
 import Metal
@@ -15,17 +16,25 @@ using namespace metal;
 
 #define UA constant U &u, texture2d<float> tx
 #define UU u, tx
-struct U { uint w, h, mode, frame; float2 origin; float scale, armAngle, shear; uint noArm; };
+struct U {
+    uint w, h, mode, frame;
+    float2 origin; float scale, armAngle;
+    float plane; uint view, noArm, pad;
+    float4 r0, r1, r2;       // the camera: across, down and towards it
+    float4 center;           // the point at the stage's centre; w: the stage's zoom
+    float4 stage;            // xy: the stage's centre
+};
 
 // Geometry shared with TurntableGeometry.
 constant float2 SP = float2(390, 380);     // spindle
 constant float2 PV = float2(845, 168);     // arm pivot
 constant float PLATTER = 346, RECORD = 326, LABEL = 132, LEADOUT = 156;
 constant float HEAD = 0.308923;            // headshell offset
+constant float TABLE = -92;                // the table, under the deck
 constant float REST = 0.0785398;
 
-enum { DECK = 1, CHAMFER, WELL, RIM, MAT, VINYL, PAPER, BASE, RING, PIVOT, REST_ID, TUBE, WEIGHT, YOKE, SHELL, CART, SCREW, LIFT, LEDRING, FRONT, DIAL, PILLAR, LOGO };
-constant float4 LOGO_AREA = float4(30, 668, 220, 60);   // x, y, width, height
+enum { DECK = 1, CHAMFER, WELL, RIM, MAT, VINYL, PAPER, BASE, RING, PIVOT, REST_ID, TUBE, WEIGHT, YOKE, SHELL, CART, SCREW, LIFT, LEDRING, FRONT, DIAL, PILLAR, ETCH, SPINDLE, DESK };
+constant float4 ETCH_AREA = float4(20, 540, 220, 210);   // x, y, width, height: the flower in the corner
 
 static uint pcg(thread uint &s) { s = s * 747796405u + 2891336453u; uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u; return (w >> 22u) ^ w; }
 static float rnd(thread uint &s) { return float(pcg(s)) * 2.3283064e-10f; }
@@ -134,14 +143,30 @@ static float2 map(float3 p, UA) {
         // Its edge is bevelled.
         float cone = max((rs - (PLATTER + 10) - (p.z + 3)) * 0.70710678f, -(p.z + 4));
         float d = max(max(deck, -well), -cone);
+        // A flowering branch engraved into the corner: V-cut lines through
+        // the black finish to bright metal.
+        bool etched = false;
+        {
+            float2 l = p.xy - ETCH_AREA.xy;
+            if (all(l > 0.0f) && all(l < ETCH_AREA.zw) && abs(p.z) < 1.5f) {
+                constexpr sampler sm(filter::linear, address::clamp_to_edge);
+                float e = tx.sample(sm, l / ETCH_AREA.zw, level(0)).r;
+                float cut = max((e - (p.z + 0.5f) * 0.6f) * 0.85f, -(p.z + 0.5f));
+                d = max(d, -cut);
+                etched = e < 0.4f && p.z < -0.03f;
+            }
+        }
         int id = DECK;
         if (p.z < -5) id = FRONT;
         if (p.z < -0.15f && p.z > -5 && body > -4.5f) id = CHAMFER;
         if (rs < PLATTER + 13.2f && p.z < -0.15f) id = p.z > -3.05f ? CHAMFER : WELL;
+        if (etched) id = ETCH;
         add(r, d, id);
 
+        add(r, p.z - TABLE, DESK);
         // Platter with a bevelled rim, and its rubber mat.
         if (rs < PLATTER + 40) {
+            if (u.mode == 0 || u.mode == 5) add(r, extrude(rs - 6.5f, p.z, 6, 25, 3), SPINDLE);
             float pl = extrude(rs - PLATTER, p.z, -16, 8, 2.8);
             add(r, pl, RIM);
             float m = extrude(rs - 331, p.z, 4, 11, 1.2);
@@ -180,15 +205,6 @@ static float2 map(float3 p, UA) {
                 float gap = min(length(q.xz - float2(0, 50)) - 8.4f, sdBox2(q.xz - float2(0, 60), float2(7.6, 10), 1));
                 add(r, max(clip, -gap), REST_ID);
             } else add(r, bd - 30, REST_ID);
-        }
-        // The name: raised steel letters with bevelled edges.
-        {
-            float2 l = p.xy - LOGO_AREA.xy;
-            if (all(l > 0.0f) && all(l < LOGO_AREA.zw) && p.z < 6) {
-                constexpr sampler sm(filter::linear, address::clamp_to_edge);
-                float e = tx.sample(sm, l / LOGO_AREA.zw, level(0)).r;
-                add(r, extrudeChamfer(e, p.z, -2, 1.5, 0.3) * 0.85f, LOGO);
-            }
         }
         // Lens surround of the power light.
         {
@@ -261,7 +277,7 @@ static Mat material(int id, thread float3 &p, thread float3 &n) {
         // Each ring differs a little, and louder passages differ in bands.
         float ring = hash(float2(floor(rs * 1.15f), 3.0));
         float band = 0.5f + 0.5f * sin(rs * 0.21f + 2.2f * sin(rs * 0.043f));
-        m.f0 = 0.04f + 0.062f * ring * ring + 0.026f * band;
+        m.f0 = 0.03f + 0.04f * ring * ring + 0.016f * band;   // darker than seen from straight above: at 45° the grooves catch more of the studio
         m.ax = 0.36f + 0.16f * ring + 0.08f * band; m.ay = 0.085f + 0.045f * ring;
         float gap = 1e5; float g[4] = { 192, 231, 262, 289 };
         for (int i = 0; i < 4; i++) gap = min(gap, abs(rs - g[i]) - 1.5f);
@@ -274,14 +290,12 @@ static Mat material(int id, thread float3 &p, thread float3 &n) {
     case RING: m.f0 = float3(0.62, 0.62, 0.64); m.diff = 0; m.ax = m.ay = 0.12; break;
     case PIVOT: m.f0 = float3(0.28, 0.28, 0.29); m.diff = 0.004; m.ax = m.ay = 0.22; break;
     case REST_ID: m.f0 = float3(0.34, 0.34, 0.35); m.diff = 0.004; m.ax = m.ay = 0.24; break;
-    case LOGO: {
-        // Brushed along the letters' reading direction: long fine scratches.
-        float row = hash(float2(floor(p.y * 2.6f), floor((p.x + 40 * hash(float2(floor(p.y * 2.6f), 5))) / 26)));
-        float fine = hash(float2(floor(p.y * 1.3f), 17.0));
-        m.f0 = float3(0.80, 0.795, 0.785) * (0.62f + 0.5f * row); m.diff = 0.0; m.t = float3(1, 0, 0);
-        m.ax = 0.10; m.ay = 0.34f + 0.12f * fine;
-        if (n.z > 0.95f) n = normalize(n + float3(0, (row - 0.5f) * 0.22f, 0));
-        else { m.ax = m.ay = 0.14; m.f0 = 0.85; }
+    case SPINDLE: m.f0 = float3(0.80, 0.80, 0.82); m.diff = 0; m.ax = m.ay = 0.09; break;
+    case DESK: m.f0 = 0.03; m.diff = 0.025; m.ax = m.ay = 0.6; break;
+    case ETCH: {
+        // Freshly cut aluminium: bright, with a little sparkle from the tool.
+        float g = hash(floor(p.xy * 3.1f));
+        m.f0 = float3(0.86, 0.86, 0.87) * (0.82f + 0.3f * g); m.diff = 0; m.ax = m.ay = 0.16f + 0.08f * g;
         break; }
     case DIAL: m.f0 = float3(0.46, 0.46, 0.475); m.diff = 0; m.ax = m.ay = 0.2; break;
     case PILLAR: m.f0 = float3(0.2, 0.2, 0.21); m.diff = 0; m.ax = m.ay = 0.25; break;
@@ -326,24 +340,34 @@ static float G1(float3 w, float ax, float ay) {
     return 2 / (1 + sqrt(1 + t));
 }
 
-static float3 trace(float3 o, float3 d, float3 view, int bounces, UA, thread uint &s, thread int &first, bool primary) {
+/// The light along a ray. A first hit on the table instead measures the
+/// table's shadow: the light it gets (x) and the part of it that's blocked (y).
+static float3 trace(float3 o, float3 d, float3 view, int bounces, UA, thread uint &s, thread int &first, thread float3 &firstP,
+                    thread float2 &shade, bool primary) {
     float3 thr = 1, res = 0;
     for (int b = 0; b < bounces; b++) {
         float t; int id;
-        if (!march(o, d, 2600, UU, t, id)) { if (primary && b == 0) { first = 0; return 0; } return res + thr * min(sky(o, d), 12.0f); }
+        if (!march(o, d, 3000, UU, t, id)) { if (primary && b == 0) { first = 0; return 0; } return res + thr * min(sky(o, d), 12.0f); }
         float3 p = o + d * t;
-        if (b == 0) first = id;
+        if (b == 0) { first = id; firstP = p; }
         float3 n = normalAt(p, UU);
-        if (id == LOGO && n.z < 0.9f) res += thr * float3(0.04f + 0.6f * pow(saturate(dot(n, normalize(float3(-0.5, -0.8, 0.5)))), 2.0f));
-        if (id == LOGO && n.z > 0.9f) {
-            // The letters get their own reflector card, as in product
-            // photography: flat steel here would only mirror the dark studio.
-            float row = hash(float2(floor(p.y * 2.6f), floor((p.x + 40 * hash(float2(floor(p.y * 2.6f), 5))) / 26)));
-            float broad = hash(float2(floor(p.y * 0.9f), 23.0));
-            float x = p.x + 0.55f * (p.y - 694);
-            float card = 0.15f + 0.36f * exp(-pow((x - 82) / 30, 2.0f)) + 0.20f * exp(-pow((x - 160) / 22, 2.0f));
-            card *= 1.0f - 0.016f * (p.y - 694);
-            res += thr * float3(0.985, 0.99, 1.0) * card * (0.40f + 0.50f * row + 0.26f * broad);
+        if (b == 0 && id == DESK) {
+            float r = sqrt(rnd(s)), phi = 2 * M_PI_F * rnd(s);
+            float3 ld = float3(r * cos(phi), r * sin(phi), sqrt(max(0.0f, 1 - r * r)));
+            float3 o2 = p + float3(0, 0, 0.4);
+            float e = dot(min(sky(o2, ld), 12.0f), float3(0.2126, 0.7152, 0.0722));
+            float t2; int id2;
+            shade = float2(e, march(o2, ld, 3000, UU, t2, id2) ? e : 0.0f);
+            return 0;
+        }
+        // The cut walls glint; the floor of each line gets its own reflector
+        // card, as in product photography: bare metal facing up would only
+        // mirror the dark studio.
+        if (id == ETCH && n.z < 0.9f) res += thr * float3(0.04f + 0.7f * pow(saturate(dot(n, normalize(float3(-0.5, -0.8, 0.5)))), 2.0f));
+        if (id == ETCH && n.z > 0.9f) {
+            float x = p.x + 0.55f * (p.y - 650);
+            float card = 0.16f + 0.34f * exp(-pow((x - 95) / 48, 2.0f)) + 0.16f * exp(-pow((x - 215) / 34, 2.0f));
+            res += thr * float3(0.985, 0.99, 1.0) * card * (0.75f + 0.5f * hash(floor(p.xy * 1.7f)));
         }
         Mat m = material(id, p, n);
         if (m.bump > 0) {
@@ -380,49 +404,77 @@ static float3 trace(float3 o, float3 d, float3 view, int bounces, UA, thread uin
 
 static bool belongs(int id, uint mode) {
     switch (mode) {
-    case 0: return id != 0;
-    case 1: return id == RIM || id == MAT;
+    case 0: return id != 0 && id != DESK;
     case 2: return id == VINYL || id == PAPER;
     case 3: return id >= TUBE && id <= LIFT || id == PIVOT || id == SCREW || id == WEIGHT || id == YOKE;
+    case 5: return id == SPINDLE;
     }
     return false;
 }
 
-kernel void render(texture2d<float, access::read_write> acc [[texture(0)]], texture2d<float> tx [[texture(1)]], constant U &u [[buffer(0)]], uint2 g [[thread_position_in_grid]]) {
+kernel void render(texture2d<float, access::read_write> acc [[texture(0)]], texture2d<float> tx [[texture(1)]],
+                   texture2d<float, access::read_write> sh [[texture(2)]], constant U &u [[buffer(0)]], uint2 g [[thread_position_in_grid]]) {
     uint s = (g.x * 1973u + g.y * 9277u + u.frame * 26699u) | 1u; pcg(s); pcg(s);
     float4 c = u.frame == 0 ? float4(0) : acc.read(g);
+    float4 shadow = u.frame == 0 ? float4(0) : sh.read(g);
+    float3 d = -u.r2.xyz;
+    float3 view = u.center.xyz + u.r2.xyz * 2600;
     for (int k = 0; k < 4; k++) {
         float2 px = u.origin + (float2(g) + float2(rnd(s), rnd(s))) / u.scale;
-        float3 view = float3(500, 470, 2300);
         if (u.mode == 4) {
             // Light reaching a matt surface at the record's height.
             float3 o = float3(rot(px, u.armAngle) + PV, 12);
             float r = sqrt(rnd(s)), phi = 2 * M_PI_F * rnd(s);
-            float3 d = float3(r * cos(phi), r * sin(phi), sqrt(max(0.0f, 1 - r * r)));
+            float3 dd = float3(r * cos(phi), r * sin(phi), sqrt(max(0.0f, 1 - r * r)));
             float t; int id;
-            float v = march(o, d, 900, UU, t, id) ? 0.0f : sky(o, d).g;
+            float v = march(o, dd, 900, UU, t, id) ? 0.0f : sky(o, dd).g;
             c += float4(v, v, v, 1);
-        } else if (u.mode == 3) {
-            float3 o = float3(rot(px, u.armAngle) + PV, 85);
-            int id; float3 l = trace(o, float3(0, 0, -1), view, 5, UU, s, id, true);
-            if (belongs(id, 3) && !(id == PIVOT && length(px) > 60) && !(id == WEIGHT && false)) c += float4(l, 1);
-        } else {
-            // Slightly oblique for the deck, so its front edge shows; circles stay circles.
-            float3 d = normalize(float3(0, -u.shear, -1));
-            float3 o = float3(px, 0) - d / -d.z * 85;
-            int id; float3 l = trace(o, d, view, 5, UU, s, id, true);
-            if (belongs(id, u.mode)) c += float4(l, 1);
+            continue;
         }
+        float3 o;
+        if (u.view == 0) {
+            // A point on the stage.
+            float2 st = (px - u.stage.xy) / u.center.w;
+            o = u.center.xyz + st.x * u.r0.xyz + st.y * u.r1.xyz;
+            o += d * ((150 - o.z) / d.z);
+        } else {
+            // A point on the plane z = plane; for the arm, in its own frame.
+            float2 q = u.mode == 3 ? rot(px, u.armAngle) + PV : px;
+            o = float3(q, u.plane);
+            o += d * (120 / d.z);
+        }
+        int id = 0; float3 fp = 0; float2 shade = 0;
+        float3 l = trace(o, d, view, 5, UU, s, id, fp, shade, true);
+        bool keep = belongs(id, u.mode) && !(u.mode == 3 && id == PIVOT && length(fp.xy - PV) > 60);
+        if (keep && all(l >= 0.0f) && all(l < 1e4f)) c += float4(l, 1);
+        if (id == DESK && u.mode == 0) shadow += float4(shade, 1, 0);
     }
     acc.write(c, g);
+    sh.write(shadow, g);
 }
 """#
 
+// MARK: - Camera (the same numbers as TurntableGeometry)
+
+let camTurn = 20.0 * Double.pi / 180, camElevation = 45.0 * Double.pi / 180
+let camZoom = 0.78
+let sceneCenter = SIMD3<Double>(520, 394.8, -46)
+let stageHalf = SIMD2<Double>(500, 380)
+let axisX = SIMD3<Double>(cos(camTurn), -sin(camTurn), 0)
+let axisY = SIMD3<Double>(sin(camTurn) * sin(camElevation), cos(camTurn) * sin(camElevation), -cos(camElevation))
+let axisZ = SIMD3<Double>(sin(camTurn) * cos(camElevation), cos(camTurn) * cos(camElevation), sin(camElevation))
+
+func f4(_ v: SIMD3<Double>, _ w: Double = 0) -> SIMD4<Float> { SIMD4(Float(v.x), Float(v.y), Float(v.z), Float(w)) }
+
 struct U {
-    var w: UInt32, h: UInt32, mode: UInt32, frame: UInt32
-    var origin: SIMD2<Float>
-    var scale: Float, armAngle: Float, shear: Float
-    var noArm: UInt32
+    var w: UInt32 = 0, h: UInt32 = 0, mode: UInt32 = 0, frame: UInt32 = 0
+    var origin = SIMD2<Float>(0, 0)
+    var scale: Float = 1, armAngle: Float = 0
+    var plane: Float = 0
+    var view: UInt32 = 0, noArm: UInt32 = 0, pad: UInt32 = 0
+    var r0 = f4(axisX), r1 = f4(axisY), r2 = f4(axisZ)
+    var center = f4(sceneCenter, camZoom)
+    var stage = SIMD4<Float>(Float(stageHalf.x), Float(stageHalf.y), 0, 0)
 }
 
 let outDir = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "Resources/Turntable")
@@ -432,17 +484,108 @@ let device = MTLCreateSystemDefaultDevice()!
 let queue = device.makeCommandQueue()!
 let pipeline = try device.makeComputePipelineState(function: device.makeLibrary(source: shader, options: nil).makeFunction(name: "render")!)
 
-/// The name as a signed distance field, in scene units, over LOGO_AREA.
-let logo: MTLTexture = {
-    let k = 8, w = 220 * k, h = 60 * k
+/// The flowering branch as line art over ETCH_AREA, y up: a five-petalled
+/// blossom with hatched petals, a bud, and two veined leaves. Closed shapes
+/// hide the lines beneath them, as in an engraving.
+func flower(_ ctx: CGContext, background: CGFloat) {
+    ctx.setLineCap(.round); ctx.setLineJoin(.round)
+    func P(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }
+    func pol(_ c: CGPoint, _ r: CGFloat, _ a: CGFloat) -> CGPoint { CGPoint(x: c.x + r * cos(a), y: c.y + r * sin(a)) }
+    func stroke(_ w: CGFloat, _ build: (CGMutablePath) -> Void) { let p = CGMutablePath(); build(p); ctx.setLineWidth(w); ctx.addPath(p); ctx.strokePath() }
+    // A closed outline that hides what was drawn beneath it, then its line.
+    func shape(_ w: CGFloat, _ build: (CGMutablePath) -> Void) {
+        let p = CGMutablePath(); build(p)
+        ctx.saveGState(); ctx.setFillColor(gray: background, alpha: 1); ctx.addPath(p); ctx.fillPath(); ctx.restoreGState()
+        ctx.setLineWidth(w); ctx.addPath(p); ctx.strokePath()
+    }
+
+    let C = P(72, 92)
+    // Stem: from under the bloom, sweeping down and right along the corner.
+    stroke(2.3) { p in p.move(to: C); p.addCurve(to: P(196, 14), control1: P(104, 64), control2: P(146, 22)) }
+    // Bud stem, up and left.
+    stroke(1.8) { p in p.move(to: C); p.addCurve(to: P(30, 172), control1: P(48, 124), control2: P(32, 150)) }
+
+    // Leaf along a midrib from a to tip, bulging w to each side, with veins.
+    func leaf(_ a: CGPoint, _ tip: CGPoint, _ w: CGFloat, _ bend: CGFloat) {
+        let d = CGPoint(x: tip.x - a.x, y: tip.y - a.y), L = hypot(d.x, d.y)
+        let u = CGPoint(x: d.x / L, y: d.y / L), n = CGPoint(x: -u.y, y: u.x)
+        func at(_ t: CGFloat, _ s: CGFloat) -> CGPoint {
+            let b = bend * 4 * t * (1 - t)
+            return P(a.x + d.x * t + n.x * (s + b), a.y + d.y * t + n.y * (s + b))
+        }
+        shape(1.6) { p in
+            p.move(to: a)
+            p.addCurve(to: tip, control1: at(0.25, w * 1.25), control2: at(0.7, w * 0.95))
+            p.addCurve(to: a, control1: at(0.7, -w * 0.95), control2: at(0.25, -w * 1.25))
+            p.closeSubpath()
+        }
+        stroke(1.2) { p in p.move(to: at(0.05, 0)); p.addQuadCurve(to: at(0.9, 0), control: at(0.5, 0)) }
+        for i in 1...4 {
+            let t = 0.12 + CGFloat(i - 1) * 0.17
+            let s = w * 0.5 * (1.1 - t * 0.5)
+            for side in [-1.0, 1.0] as [CGFloat] {
+                stroke(0.95) { p in p.move(to: at(t, 0)); p.addLine(to: at(t + 0.13, side * s)) }
+            }
+        }
+    }
+    leaf(P(124, 44), P(160, 74), 9, 3)
+    leaf(P(156, 23), P(188, 38), 7, -2)
+
+    // The bloom: five broad petals with a notch, hatched from the heart.
+    let petals = 5, R: CGFloat = 33, rot: CGFloat = 0.25
+    for i in 0..<petals {
+        let a = rot + CGFloat(i) * 2 * .pi / CGFloat(petals)
+        let half = CGFloat.pi / CGFloat(petals) * 0.98
+        let b0 = pol(C, 7, a - half * 0.55), b1 = pol(C, 7, a + half * 0.55)
+        shape(1.6) { p in
+            p.move(to: C); p.addLine(to: b0)
+            p.addCurve(to: pol(C, R, a - 0.09), control1: pol(C, R * 0.72, a - half * 1.05), control2: pol(C, R * 1.08, a - half * 0.55))
+            p.addQuadCurve(to: pol(C, R, a + 0.09), control: pol(C, R * 0.9, a))   // the notch
+            p.addCurve(to: b1, control1: pol(C, R * 1.08, a + half * 0.55), control2: pol(C, R * 0.72, a + half * 1.05))
+            p.addLine(to: C)
+        }
+        // Hatching: fine lines fanning from the heart.
+        for k in -2...2 {
+            let f = CGFloat(k) / 2.5
+            let len: CGFloat = k == 0 ? 0.62 : (abs(k) == 1 ? 0.52 : 0.38)
+            stroke(0.95) { p in
+                p.move(to: pol(C, 10, a + f * half * 0.45))
+                p.addQuadCurve(to: pol(C, R * len + 10 * (1 - len), a + f * half * 0.62), control: pol(C, R * 0.4, a + f * half * 0.6))
+            }
+        }
+    }
+    // Heart: a ring of stamens around a stippled centre.
+    shape(1.4) { p in p.addEllipse(in: CGRect(x: C.x - 5.5, y: C.y - 5.5, width: 11, height: 11)) }
+    for i in 0..<14 {
+        let a = CGFloat(i) * 2 * .pi / 14 + 0.1
+        stroke(0.95) { p in p.move(to: pol(C, 6.5, a)); p.addLine(to: pol(C, 10.5, a)) }
+        ctx.fillEllipse(in: CGRect(origin: pol(C, 11.6, a), size: .zero).insetBy(dx: -1.1, dy: -1.1))
+    }
+    for (r, a) in [(0.0, 0.0), (2.6, 0.4), (2.6, 2.5), (2.6, 4.6)] as [(CGFloat, CGFloat)] {
+        ctx.fillEllipse(in: CGRect(origin: pol(C, r, a), size: .zero).insetBy(dx: -0.9, dy: -0.9))
+    }
+
+    // Bud: a closed teardrop held by two sepals.
+    let B = P(30, 172), ba: CGFloat = 1.75
+    shape(1.6) { p in
+        p.move(to: pol(B, 2, ba + .pi / 2))
+        p.addCurve(to: pol(B, 22, ba), control1: pol(B, 10, ba + 0.9), control2: pol(B, 20, ba + 0.25))
+        p.addCurve(to: pol(B, 2, ba - .pi / 2), control1: pol(B, 20, ba - 0.25), control2: pol(B, 10, ba - 0.9))
+    }
+    stroke(0.95) { p in p.move(to: pol(B, 5, ba)); p.addQuadCurve(to: pol(B, 19, ba + 0.05), control: pol(B, 12, ba + 0.18)) }
+    stroke(0.95) { p in p.move(to: pol(B, 6, ba + 0.5)); p.addQuadCurve(to: pol(B, 15, ba + 0.22), control: pol(B, 10, ba + 0.45)) }
+    for s in [-1.0, 1.0] as [CGFloat] {
+        stroke(1.4) { p in p.move(to: pol(B, 0, 0)); p.addQuadCurve(to: pol(B, 10, ba + s * 0.75), control: pol(B, 6, ba + s * 1.25)) }
+    }
+}
+
+/// The engraving as a signed distance field, in scene units, over ETCH_AREA.
+let etching: MTLTexture = {
+    let k = 8, w = 220 * k, h = 210 * k
     let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!
     ctx.scaleBy(x: CGFloat(k), y: CGFloat(k))
-    let font = NSFont.systemFont(ofSize: 27, weight: .medium, width: .expanded)
-    let line = CTLineCreateWithAttributedString(NSAttributedString(string: "LeoTube", attributes: [.font: font, .kern: 1.1, .foregroundColor: NSColor.white]))
-    ctx.setFillColor(gray: 1, alpha: 1)
-    ctx.textPosition = CGPoint(x: 14, y: 14)
-    CTLineDraw(line, ctx)
-    print("logo width", CTLineGetTypographicBounds(line, nil, nil, nil))
+    ctx.setFillColor(gray: 1, alpha: 1); ctx.setStrokeColor(gray: 1, alpha: 1)
+    flower(ctx, background: 0)
     let px = ctx.data!.assumingMemoryBound(to: UInt8.self), stride = ctx.bytesPerRow
     // Exact distance transform (Felzenszwalb), inside and outside.
     func edt(_ inside: Bool) -> [Float] {
@@ -474,24 +617,31 @@ let logo: MTLTexture = {
     return t
 }()
 
-/// Accumulated linear colour and sample count per pixel.
-func render(mode: UInt32, origin: CGPoint, size: CGSize, scale: Double, armAngle: Double = 0, shear: Double = 0, noArm: Bool = false) -> (px: [SIMD4<Float>], w: Int, h: Int) {
+enum View: UInt32 { case stage = 0, plane = 1 }
+
+/// Accumulated linear colour and sample count per pixel, and the table's shadow.
+func render(mode: UInt32, view: View = .plane, origin: CGPoint, size: CGSize, scale: Double, plane: Double = 0, armAngle: Double = 0,
+            noArm: Bool = false) -> (px: [SIMD4<Float>], sh: [SIMD4<Float>], w: Int, h: Int) {
     let w = Int(size.width * scale), h = Int(size.height * scale)
     let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Float, width: w, height: h, mipmapped: false)
     desc.usage = [.shaderRead, .shaderWrite]; desc.storageMode = .shared
-    let tex = device.makeTexture(descriptor: desc)!
+    let tex = device.makeTexture(descriptor: desc)!, shadow = device.makeTexture(descriptor: desc)!
     for frame in 0..<max(1, samples / 4) {
-        var u = U(w: UInt32(w), h: UInt32(h), mode: mode, frame: UInt32(frame), origin: SIMD2(Float(origin.x), Float(origin.y)),
-                  scale: Float(scale), armAngle: Float(armAngle), shear: Float(shear), noArm: noArm ? 1 : 0)
+        var u = U()
+        u.w = UInt32(w); u.h = UInt32(h); u.mode = mode; u.frame = UInt32(frame); u.view = view.rawValue
+        u.origin = SIMD2(Float(origin.x), Float(origin.y)); u.scale = Float(scale); u.plane = Float(plane)
+        u.armAngle = Float(armAngle); u.noArm = noArm ? 1 : 0
         let cb = queue.makeCommandBuffer()!, enc = cb.makeComputeCommandEncoder()!
-        enc.setComputePipelineState(pipeline); enc.setTexture(tex, index: 0); enc.setTexture(logo, index: 1); enc.setBytes(&u, length: MemoryLayout<U>.stride, index: 0)
+        enc.setComputePipelineState(pipeline); enc.setTexture(tex, index: 0); enc.setTexture(etching, index: 1); enc.setTexture(shadow, index: 2)
+        enc.setBytes(&u, length: MemoryLayout<U>.stride, index: 0)
         enc.dispatchThreads(MTLSize(width: w, height: h, depth: 1), threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
         enc.endEncoding(); cb.commit(); cb.waitUntilCompleted()
         if let e = cb.error { fatalError("\(e)") }
     }
-    var px = [SIMD4<Float>](repeating: .zero, count: w * h)
+    var px = [SIMD4<Float>](repeating: .zero, count: w * h), sh = px
     tex.getBytes(&px, bytesPerRow: w * 16, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
-    return (px, w, h)
+    shadow.getBytes(&sh, bytesPerRow: w * 16, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+    return (px, sh, w, h)
 }
 
 /// Filmic curve (Hable-like shoulder through ACES fit), sRGB, dithered.
@@ -502,16 +652,26 @@ func encode(_ x: Float, _ noise: Float) -> UInt8 {
     return UInt8(max(0, min(255, g * 255 + noise)))
 }
 
-func image(_ r: (px: [SIMD4<Float>], w: Int, h: Int), total: Float) -> CGImage {
+func image(_ r: (px: [SIMD4<Float>], sh: [SIMD4<Float>], w: Int, h: Int), total: Float) -> CGImage {
+    // The table's shadow, softened a little: a few samples per pixel are noisy.
+    var shade = [Float](repeating: 0, count: r.w * r.h)
+    for i in 0..<(r.w * r.h) { let s = r.sh[i]; shade[i] = s.x > 0 ? s.y / s.x * s.z / total : 0 }
+    var soft = shade
+    for _ in 0..<2 {
+        for y in 0..<r.h { for x in 1..<(r.w - 1) { let i = y * r.w + x; soft[i] = (shade[i - 1] + 2 * shade[i] + shade[i + 1]) / 4 } }
+        for y in 1..<(r.h - 1) { for x in 0..<r.w { let i = y * r.w + x; shade[i] = (soft[i - r.w] + 2 * soft[i] + soft[i + r.w]) / 4 } }
+    }
     var out = [UInt8](repeating: 0, count: r.w * r.h * 4)
     var rng = SystemRandomNumberGenerator()
     for i in 0..<(r.w * r.h) {
         let p = r.px[i]
-        guard p.w > 0 else { continue }
         let a = min(1, p.w / total), n = Float.random(in: 0..<1, using: &rng)
-        let c = SIMD3(Float(encode(p.x / p.w, n)), Float(encode(p.y / p.w, n)), Float(encode(p.z / p.w, n)))
-        for k in 0..<3 { out[i * 4 + k] = UInt8(min(255, c[k] * a)) }
-        out[i * 4 + 3] = UInt8(a * 255)
+        let s = min(max(shade[i] * 0.9, 0), 1 - a)
+        if p.w > 0 {
+            let c = SIMD3(Float(encode(p.x / p.w, n)), Float(encode(p.y / p.w, n)), Float(encode(p.z / p.w, n)))
+            for k in 0..<3 { out[i * 4 + k] = UInt8(min(255, c[k] * a)) }
+        }
+        out[i * 4 + 3] = UInt8(min(255, (a + s) * 255 + n * 0.5))
     }
     return CGImage(width: r.w, height: r.h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: r.w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
@@ -526,34 +686,44 @@ func save(_ img: CGImage, _ name: String) {
     print(name, img.width, img.height, (try! Data(contentsOf: url)).count / 1024, "KB")
 }
 
-if CommandLine.arguments.count > 3 {
-    // Preview: the corner with the name, enlarged.
-    save(image(render(mode: 0, origin: CGPoint(x: -20, y: 600), size: CGSize(width: 300, height: 170), scale: 4, shear: 0.11), total: Float(max(1, samples / 4) * 4)), "preview-logo")
-    exit(0)
-}
-
 let total = Float(max(1, samples / 4) * 4)
 let t0 = Date()
-let scale = 1.7
+let only = CommandLine.arguments.count > 3 ? Set(CommandLine.arguments[3].split(separator: ",").map(String.init)) : nil
+func shoot(_ name: String, _ make: @autoclosure () -> CGImage) {
+    if let only, !only.contains(name), !only.contains(where: { name.hasPrefix($0 + "-") }) { return }
+    save(make(), name)
+}
 
-// Sizes here match TurntableArt.
-let margin = 90.0
-save(image(render(mode: 0, origin: CGPoint(x: -margin, y: -margin), size: CGSize(width: 1000 + 2 * margin, height: 760 + 2 * margin), scale: scale, shear: 0.11), total: total), "deck")
-save(image(render(mode: 1, origin: CGPoint(x: 390 - 356, y: 380 - 356), size: CGSize(width: 712, height: 712), scale: scale), total: total), "platter")
-save(image(render(mode: 2, origin: CGPoint(x: 390 - 332, y: 380 - 332), size: CGSize(width: 664, height: 664), scale: scale), total: total), "record")
-let armAngle = 32.0 * .pi / 180
-save(image(render(mode: 3, origin: CGPoint(x: -90, y: -185), size: CGSize(width: 180, height: 760), scale: 2, armAngle: armAngle), total: total), "arm")
+// Names, frames and scales match TurntableArt.
+shoot("deck", image(render(mode: 0, view: .stage, origin: CGPoint(x: -80, y: -60), size: CGSize(width: 1160, height: 880), scale: 1.7), total: total))
+shoot("record", image(render(mode: 2, origin: CGPoint(x: 390 - 340, y: 380 - 340), size: CGSize(width: 680, height: 680), scale: 1.6, plane: 14.2), total: total))
+shoot("spindle", image(render(mode: 5, origin: CGPoint(x: 370, y: 350), size: CGSize(width: 40, height: 48), scale: 3, plane: 14.2, noArm: true), total: total))
 
-// The arm's shadow: how much light it takes away.
-let lit = render(mode: 4, origin: CGPoint(x: -300, y: -400), size: CGSize(width: 600, height: 1160), scale: 0.6, armAngle: armAngle)
-let open = render(mode: 4, origin: CGPoint(x: -300, y: -400), size: CGSize(width: 600, height: 1160), scale: 0.6, armAngle: armAngle, noArm: true)
-var sh = [UInt8](repeating: 0, count: lit.w * lit.h * 4)
-for i in 0..<(lit.w * lit.h) { // Fade out the faint, wide part so the bitmap has no visible border.
-    let x = Float(i % lit.w) / Float(lit.w), y = Float(i / lit.w) / Float(lit.h)
-    let edge = min(1, min(min(x, 1 - x), min(y, 1 - y)) / 0.18)
-    let dark = max(0, 1 - lit.px[i].x / max(open.px[i].x, 1e-4) - 0.02) * edge * edge * (3 - 2 * edge)
-    sh[i * 4 + 3] = UInt8(max(0, min(255, dark * 255))) }
-save(CGImage(width: lit.w, height: lit.h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: lit.w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-             bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue), provider: CGDataProvider(data: Data(sh) as CFData)!,
-             decode: nil, shouldInterpolate: true, intent: .defaultIntent)!, "arm-shadow")
+// The arm, every 3°, in its own frame (pivot at the origin, pointing along +y)
+// on the plane of its tube. Turning a picture of it about the pivot is right
+// for the tube but not for what stands above or below it; the nearest of
+// these, turned the rest of the way, is off by a point at most.
+let armPlane = 54.0
+let armFrame = CGRect(x: -62, y: -186, width: 144, height: 774)
+for i in 0..<17 {
+    let degrees = 3 + 3 * i
+    shoot("arm-\(degrees)", image(render(mode: 3, origin: armFrame.origin, size: armFrame.size, scale: 1.5, plane: armPlane,
+                                          armAngle: Double(degrees) * .pi / 180), total: total))
+}
+
+// The arm's shadow: how much light it takes away, on the record's plane.
+let shadowAngle = 32.0 * .pi / 180
+if only == nil || only!.contains("arm-shadow") {
+    let lit = render(mode: 4, origin: CGPoint(x: -300, y: -400), size: CGSize(width: 600, height: 1160), scale: 0.6, armAngle: shadowAngle)
+    let open = render(mode: 4, origin: CGPoint(x: -300, y: -400), size: CGSize(width: 600, height: 1160), scale: 0.6, armAngle: shadowAngle, noArm: true)
+    var sh = [UInt8](repeating: 0, count: lit.w * lit.h * 4)
+    for i in 0..<(lit.w * lit.h) { // Fade out the faint, wide part so the bitmap has no visible border.
+        let x = Float(i % lit.w) / Float(lit.w), y = Float(i / lit.w) / Float(lit.h)
+        let edge = min(1, min(min(x, 1 - x), min(y, 1 - y)) / 0.18)
+        let dark = max(0, 1 - lit.px[i].x / max(open.px[i].x, 1e-4) - 0.02) * edge * edge * (3 - 2 * edge)
+        sh[i * 4 + 3] = UInt8(max(0, min(255, dark * 255))) }
+    save(CGImage(width: lit.w, height: lit.h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: lit.w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                 bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue), provider: CGDataProvider(data: Data(sh) as CFData)!,
+                 decode: nil, shouldInterpolate: true, intent: .defaultIntent)!, "arm-shadow")
+}
 print("done in", Int(Date().timeIntervalSince(t0)), "s")

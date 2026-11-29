@@ -31,6 +31,24 @@ enum AppearanceMode: String, CaseIterable, Identifiable {
     }
 }
 
+/// What the Now Playing page shows the music on.
+enum NowPlayingStyle: String, CaseIterable, Identifiable {
+    case turntable, cassette
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .turntable: return "Turntable"
+        case .cassette: return "Cassette Player"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .turntable: return "opticaldisc"
+        case .cassette: return "recordingtape"
+        }
+    }
+}
+
 struct Toast: Identifiable, Equatable {
     let id = UUID()
     var message: String
@@ -78,6 +96,9 @@ final class AppModel {
     var toast: Toast?
     /// Bumped whenever account-dependent pages must reload.
     var sessionID = UUID()
+    var nowPlayingStyle: NowPlayingStyle = .turntable {
+        didSet { UserDefaults.standard.set(nowPlayingStyle.rawValue, forKey: "nowPlayingStyle") }
+    }
     var appearance: AppearanceMode = .dark {
         didSet { UserDefaults.standard.set(appearance.rawValue, forKey: "appearance") }
     }
@@ -105,6 +126,8 @@ final class AppModel {
         player = PlaybackController(engine: engine, client: client)
         player.onToast = { [weak self] in self?.showToast($0) }
         player.onSignInRequired = { [weak self] reason in self?.handleSignInRequired(reason) }
+        let style = ProcessInfo.processInfo.environment["LEOTUBE_DEBUG_NOWPLAYING_STYLE"] ?? d.string(forKey: "nowPlayingStyle")
+        if let s = style.flatMap({ NowPlayingStyle(rawValue: $0) }) { _nowPlayingStyle = s }
         if let a = d.string(forKey: "appearance"), let m = AppearanceMode(rawValue: a) { appearance = m }
     }
 
@@ -136,8 +159,19 @@ final class AppModel {
         let signedIn = await auth.refresh()
         engine.warmUp()
         TurntableArt.prewarm()
+        CassetteArt.prewarm()
         defer { DebugTour.runIfRequested(self) }
         if ProcessInfo.processInfo.environment["LEOTUBE_DEBUG_MUTE"] != nil { engine.setVolume(0) }
+        if let dir = ProcessInfo.processInfo.environment["LEOTUBE_DEBUG_TURNTABLE"] {
+            showWelcome = false
+            Task { await DebugTour.turntableShots(self, dir: URL(fileURLWithPath: dir)) }
+            return
+        }
+        if let dir = ProcessInfo.processInfo.environment["LEOTUBE_DEBUG_CASSETTE"] {
+            showWelcome = false
+            Task { await DebugTour.cassetteShots(self, dir: URL(fileURLWithPath: dir)) }
+            return
+        }
         if let dir = ProcessInfo.processInfo.environment["LEOTUBE_DEBUG_NOWPLAYING"],
            ProcessInfo.processInfo.environment["LEOTUBE_DEBUG_PLAY"] == nil {
             showWelcome = false

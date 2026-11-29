@@ -97,6 +97,9 @@ struct PlaybackCommands: Commands {
                 withAnimation(.spring(duration: 0.5)) { app.showNowPlaying.toggle() }
             }
             .keyboardShortcut("p", modifiers: [.command, .shift])
+            Picker("Now Playing Style", selection: Binding(get: { app.nowPlayingStyle }, set: { app.nowPlayingStyle = $0 })) {
+                ForEach(NowPlayingStyle.allCases) { Label($0.title, systemImage: $0.symbol).tag($0) }
+            }
             Divider()
         }
     }

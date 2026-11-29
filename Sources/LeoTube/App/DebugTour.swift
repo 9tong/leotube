@@ -169,6 +169,108 @@ enum DebugTour {
         NSLog("[turntable] done")
     }
 
+    /// Captures the cassette player shut, opening, open, changing tapes,
+    /// shutting, and with a key held, from the window as it's shown. Nothing plays.
+    static func cassetteShots(_ app: AppModel, dir: URL) async {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let id = "dQw4w9WgXcQ"
+        guard let q = try? await app.client.next(WatchTarget(videoId: id, playlistId: "RDAMVM" + id, params: "wAEB")) else {
+            NSLog("[cassette] couldn't load a queue"); return
+        }
+        app.player.debugShowQueue(q.items, source: "Radio")
+        app.showWelcome = false
+        app.mainWindow?.setFrame(NSRect(x: 40, y: 40, width: 1480, height: 920), display: true)
+        app.mainWindow?.orderFrontRegardless()
+        app.isWindowVisible = true
+        app.showNowPlaying = true
+        try? await Task.sleep(for: .seconds(5))
+        guard let view = find(CassetteNSView.self, in: app.mainWindow?.contentView) else { NSLog("[cassette] no view"); return }
+        func shot(_ name: String) {
+            NSLog("[cassette] %@ %@", name, view.debugDescriptionOfMotion)
+            snapshot(to: dir.appendingPathComponent("\(name).png"))
+        }
+        func wait(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
+        NSLog("[cassette] hits %@", view.debugHitCheck)
+        shot("01-shut")
+        await view.debugPress("eject")
+        await wait(0.12); shot("02-opening")
+        await wait(1.2); shot("03-open")
+        view.debugChangeTape()
+        await wait(0.35); shot("04-leaving")
+        await wait(0.45); shot("05-arriving")
+        await wait(0.6); shot("06-arrived")
+        await view.debugPress("eject")
+        await wait(0.3); shot("07-shutting")
+        await wait(1.2); shot("08-shut")
+        // Only how a key looks held down: pressing one would change songs.
+        view.debugShowKey("rewind", down: true)
+        await wait(0.4); shot("09-key-down")
+        view.debugShowKey("rewind", down: false)
+        app.player.volume = 0.2
+        await wait(1); shot("10-volume")
+        app.player.volume = 1
+        NSLog("[cassette] done")
+    }
+
+    /// Captures the turntable at rest, putting the arm on a record, seeking,
+    /// changing records and stopping, from the window as it's shown. The
+    /// turntable is told the player is playing; nothing plays.
+    static func turntableShots(_ app: AppModel, dir: URL) async {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let id = "dQw4w9WgXcQ"
+        guard let q = try? await app.client.next(WatchTarget(videoId: id, playlistId: "RDAMVM" + id, params: "wAEB")) else {
+            NSLog("[turntable] couldn't load a queue"); return
+        }
+        app.player.debugShowQueue(q.items, source: "Radio")
+        app.showWelcome = false
+        app.mainWindow?.setFrame(NSRect(x: 40, y: 40, width: 1480, height: 920), display: true)
+        app.mainWindow?.orderFrontRegardless()
+        app.isWindowVisible = true
+        app.showNowPlaying = true
+        try? await Task.sleep(for: .seconds(5))
+        guard let view = find(TurntableNSView.self, in: app.mainWindow?.contentView) else { NSLog("[turntable] no view"); return }
+        func shot(_ name: String) {
+            NSLog("[turntable] %@ %@", name, view.debugDescriptionOfMotion)
+            snapshot(to: dir.appendingPathComponent("\(name).png"))
+        }
+        func wait(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
+        let p = app.player
+        var s = view.debugState
+        s.trackID = p.current?.id; s.artworkURL = p.current?.artwork.url(size: 544); s.order = p.index
+        s.isPlaying = false; s.isBuffering = false; s.isAd = false; s.duration = 212; s.time = 0; s.date = .now; s.isVisible = true
+        view.debugApply(s)
+        await wait(1); shot("01-rest")
+        s.isPlaying = true; s.time = 0; s.date = .now
+        view.debugApply(s)
+        await wait(0.3); shot("02-lifting")
+        await wait(0.5); shot("03-swinging")
+        await wait(1.5); shot("04-playing")
+        s.time = 160; s.date = .now
+        view.debugApply(s)
+        await wait(0.45); shot("05-seeking")
+        await wait(1.5); shot("06-near-end")
+        let next = p.upNext.first
+        s.trackID = next?.id ?? "debug-next"; s.artworkURL = next?.artwork.url(size: 544); s.order += 1; s.time = 0; s.date = .now
+        view.debugApply(s)
+        await wait(0.45); shot("07-arm-back")
+        await wait(0.55); shot("08-record-leaving")
+        await wait(0.45); shot("09-record-arriving")
+        await wait(1.1); shot("10-new-record")
+        await wait(2); shot("11-playing")
+        s.time = view.debugState.position(at: .now); s.isPlaying = false; s.date = .now
+        view.debugApply(s)
+        await wait(0.6); shot("12-stopping")
+        await wait(2); shot("13-rest")
+        NSLog("[turntable] done")
+    }
+
+    private static func find<V: NSView>(_ type: V.Type, in view: NSView?) -> V? {
+        guard let view else { return nil }
+        if let v = view as? V { return v }
+        for sub in view.subviews { if let v = find(type, in: sub) { return v } }
+        return nil
+    }
+
     private static func findTurntable(_ view: NSView?) -> TurntableNSView? {
         guard let view else { return nil }
         if let t = view as? TurntableNSView { return t }

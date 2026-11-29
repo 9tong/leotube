@@ -62,16 +62,21 @@ private struct TurntableRepresentable: NSViewRepresentable {
 /// All the motion is Core Animation on prerendered bitmaps: the main thread
 /// only steps in when something changes (play, pause, seek, next song), never
 /// per frame.
+///
+/// The turntable is seen from 45° above. What never moves is one picture on
+/// `stage`; the moving parts lie in `space`, in the turntable's own units,
+/// and the camera transform puts them in place.
 final class TurntableNSView: NSView {
     private typealias G = TurntableGeometry
     private typealias A = TurntableArt
 
     private let stage = CALayer()
-    private let discs = CALayer()
+    private let space = CALayer()
+    private let discs = CATransformLayer()
     private let platter = Spinner(image: A.platterMarks, size: A.platterSize)
     private let led = CALayer()
     private var disc: Disc?
-    // Lifting (scale, shadow distance) and swinging (rotation) are on separate
+    // Lifting (height, shadow distance) and swinging (rotation) are on separate
     // layers so each can be animated and interrupted on its own.
     private let armLift = CALayer()
     private let arm = CALayer()
@@ -110,67 +115,76 @@ final class TurntableNSView: NSView {
     // MARK: - Layers
 
     private func build() {
-        func image(_ cg: CGImage, _ size: CGSize, at p: CGPoint) -> CALayer {
-            let l = CALayer()
-            l.contents = cg
-            l.bounds.size = size
-            l.position = p
-            l.minificationFilter = .trilinear
-            return l
+        for l in [stage, space] {
+            l.bounds.size = G.size
+            l.isGeometryFlipped = true
+            layer?.addSublayer(l)
         }
-        stage.bounds.size = G.size
-        stage.isGeometryFlipped = true
-        layer?.addSublayer(stage)
+        space.sublayerTransform = G.view.transform
 
-        let m = G.deckMargin
-        stage.addSublayer(image(A.deck, CGSize(width: G.size.width + 2 * m, height: G.size.height + 2 * m),
-                                at: CGPoint(x: G.size.width / 2, y: G.size.height / 2)))
-        stage.addSublayer(image(A.platter, A.platterSize, at: G.spindle))
-        platter.layer.position = G.spindle
-        stage.addSublayer(platter.layer)
-        stage.addSublayer(image(A.spindleCap, A.spindleSize, at: G.spindle))
-        stage.addSublayer(discs)
+        let deck = CALayer()
+        deck.contents = A.deck
+        deck.frame = A.deckFrame
+        deck.minificationFilter = .trilinear
+        stage.addSublayer(deck)
 
+        // In order of height: Core Animation draws them in that order.
         led.bounds.size = CGSize(width: 14, height: 14)
         led.cornerRadius = 7
-        led.position = CGPoint(x: 944, y: 700)
+        led.position = G.led
+        led.zPosition = 1.4
         led.backgroundColor = NSColor(Theme.accent).cgColor
         led.shadowColor = NSColor(Theme.accent).cgColor
         led.shadowRadius = 8
         led.shadowOffset = .zero
         led.shadowOpacity = 0
         led.opacity = 0.25
-        stage.addSublayer(led)
+        space.addSublayer(led)
 
-        // The shadow stays on the deck.
+        platter.layer.position = G.spindle
+        platter.layer.zPosition = G.platterTop
+        space.addSublayer(platter.layer)
+
+        discs.zPosition = G.recordTop
+        space.addSublayer(discs)
+
+        // The arm's shadow falls on the record; it stays on the deck.
         let shadowClip = CALayer()
-        shadowClip.frame = CGRect(x: 0, y: 0, width: G.size.width, height: G.size.height - 10)
-        shadowClip.cornerRadius = A.deckCornerRadius
+        shadowClip.frame = CGRect(x: 10, y: 10, width: G.size.width - 20, height: 730)
+        shadowClip.bounds.origin = shadowClip.frame.origin
+        shadowClip.cornerRadius = A.deckCornerRadius - 10
         shadowClip.masksToBounds = true
-        stage.addSublayer(shadowClip)
-        func place(_ part: CALayer, in lift: CALayer, on parent: CALayer, _ cg: CGImage, _ size: CGSize, pivot: CGPoint) {
-            lift.position = G.pivot
-            part.contents = cg
-            part.bounds.size = size
-            part.anchorPoint = CGPoint(x: pivot.x / size.width, y: pivot.y / size.height)
-            part.minificationFilter = .trilinear
-            part.transform = CATransform3DMakeRotation(G.restAngle, 0, 0, 1)
-            lift.addSublayer(part)
-            parent.addSublayer(lift)
-        }
-        place(armShadow, in: armShadowLift, on: shadowClip, A.armShadow, A.armShadowSize, pivot: A.armShadowPivot)
-        place(arm, in: armLift, on: stage, A.arm, A.armSize, pivot: A.armPivot)
+        shadowClip.zPosition = G.recordTop + 0.3
+        space.addSublayer(shadowClip)
         armShadowLift.position = Self.shadowPosition(lifted: false)
         armShadowLift.opacity = Self.shadowOpacity(lifted: false)
+        armShadow.contents = A.armShadow
+        armShadow.bounds.size = A.armShadowSize
+        armShadow.anchorPoint = CGPoint(x: A.armShadowPivot.x / A.armShadowSize.width, y: A.armShadowPivot.y / A.armShadowSize.height)
+        armShadow.transform = CATransform3DMakeRotation(G.restAngle, 0, 0, 1)
+        armShadowLift.addSublayer(armShadow)
+        shadowClip.addSublayer(armShadowLift)
+
+        armLift.position = G.pivot
+        armLift.zPosition = G.armPlane
+        arm.contents = A.arms[G.armSprite(for: G.restAngle)]
+        arm.bounds.size = A.armFrame.size
+        arm.anchorPoint = CGPoint(x: -A.armFrame.minX / A.armFrame.width, y: -A.armFrame.minY / A.armFrame.height)
+        arm.minificationFilter = .trilinear
+        arm.transform = CATransform3DMakeRotation(G.restAngle, 0, 0, 1)
+        armLift.addSublayer(arm)
+        space.addSublayer(armLift)
     }
 
     override func layout() {
         super.layout()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        let k = min(bounds.width / G.size.width, bounds.height / G.size.height)
-        stage.position = CGPoint(x: bounds.midX, y: bounds.midY)
-        stage.transform = CATransform3DMakeScale(k, k, 1)
+        let k = max(min(bounds.width / G.size.width, bounds.height / G.size.height), 0.001)
+        for l in [stage, space] {
+            l.position = CGPoint(x: bounds.midX, y: bounds.midY)
+            l.transform = CATransform3DMakeScale(k, k, 1)
+        }
         CATransaction.commit()
     }
 
@@ -181,13 +195,18 @@ final class TurntableNSView: NSView {
             choreography?.cancel()
             goal = nil
         } else {
-            apply(state)
+            update(state)
         }
     }
 
     // MARK: - State
 
     func apply(_ new: TurntableState) {
+        guard !debugOverride else { return }
+        update(new)
+    }
+
+    private func update(_ new: TurntableState) {
         let old = state
         state = new
         guard window != nil else { return }
@@ -294,6 +313,8 @@ final class TurntableNSView: NSView {
     }
 
     private static func shadowOpacity(lifted: Bool) -> Float { lifted ? 0.6 : 0.9 }
+    /// How high the arm rises off the record.
+    private static let liftHeight: CGFloat = 9
 
     private func armAngle(after seconds: Double = 0) -> CGFloat {
         guard state.duration > 0 else { return G.armAngle(progress: 0) }
@@ -305,26 +326,58 @@ final class TurntableNSView: NSView {
         ((arm.presentation() ?? arm).value(forKeyPath: "transform.rotation.z") as? NSNumber).map { CGFloat($0.doubleValue) } ?? G.restAngle
     }
 
-    private func animateArm(_ make: () -> CAAnimation, to angle: CGFloat) {
+    /// Turns the arm through `angles` at `times` (0...1 of `duration`), in
+    /// straight steps between them. The arm's picture changes to the one
+    /// rendered nearest each angle on the way; its shadow only turns.
+    private func animateArm(times: [Double], angles: [CGFloat], duration: Double) {
+        guard let last = angles.last else { return }
+        let rotation = CAKeyframeAnimation(keyPath: "transform.rotation.z")
+        rotation.values = angles
+        rotation.keyTimes = times.map { NSNumber(value: $0) }
+        rotation.duration = duration
+        rotation.calculationMode = .linear
+
+        // When each picture takes over: where the angle crosses halfway
+        // between two rendered angles.
+        var sprites = [G.armSprite(for: angles[0])], switches = [0.0]
+        for j in 1..<max(angles.count, 1) {
+            let a0 = angles[j - 1], a1 = angles[j], t0 = times[j - 1], t1 = times[j]
+            var current = sprites.last!
+            while true {
+                let next = a1 > a0 ? current + 1 : current - 1
+                guard next >= 0, next < G.armSprites else { break }
+                let edge = G.armSpriteBoundary(after: min(current, next))
+                guard a1 > a0 ? (edge > a0 && edge <= a1) : (edge < a0 && edge >= a1) else { break }
+                let t = t0 + Double((edge - a0) / (a1 - a0)) * (t1 - t0)
+                sprites.append(next); switches.append(max(t, switches.last!))
+                current = next
+            }
+        }
+        let pictures = CAKeyframeAnimation(keyPath: "contents")
+        pictures.values = sprites.map { A.arms[$0] }
+        pictures.keyTimes = (switches + [1]).map { NSNumber(value: $0) }
+        pictures.duration = duration
+        pictures.calculationMode = .discrete
+
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for part in [arm, armShadow] {
-            part.transform = CATransform3DMakeRotation(angle, 0, 0, 1)
-            part.add(make(), forKey: "swing")
+            part.transform = CATransform3DMakeRotation(last, 0, 0, 1)
+            part.add(rotation, forKey: "swing")
         }
+        arm.contents = A.arms[sprites.last!]
+        arm.add(pictures, forKey: "picture")
         CATransaction.commit()
     }
 
+    private static let swingCurve = CAMediaTimingFunction(controlPoints: 0.45, 0.05, 0.15, 1)
+
     private func swing(to angle: CGFloat, duration: Double) {
         let from = currentArmAngle
-        animateArm({
-            let a = CABasicAnimation(keyPath: "transform.rotation.z")
-            a.fromValue = from
-            a.toValue = angle
-            a.duration = state.reduceMotion ? 0.01 : duration
-            a.timingFunction = CAMediaTimingFunction(controlPoints: 0.45, 0.05, 0.15, 1)
-            return a
-        }, to: angle)
+        // The swing's easing, sampled finely enough to look smooth.
+        let times = (0...24).map { Double($0) / 24 }
+        let angles = times.map { from + (angle - from) * CGFloat(Self.swingCurve.value(at: $0)) }
+        animateArm(times: times, angles: angles, duration: state.reduceMotion ? 0.01 : duration)
     }
 
     /// Lets the stylus ride the groove until the end of the song.
@@ -346,15 +399,7 @@ final class TurntableNSView: NSView {
             let t = glide + (remaining - glide) * Double(i) / 48
             if t > 0 { points.append((t, G.armAngle(progress: (start + t) / state.duration))) }
         }
-        let values = points.map(\.angle), times = points.map { NSNumber(value: $0.t / remaining) }
-        animateArm({
-            let a = CAKeyframeAnimation(keyPath: "transform.rotation.z")
-            a.values = values
-            a.keyTimes = times
-            a.duration = remaining
-            a.calculationMode = .linear
-            return a
-        }, to: values.last ?? from)
+        animateArm(times: points.map { $0.t / remaining }, angles: points.map(\.angle), duration: remaining)
     }
 
     private func freezeArm() {
@@ -365,9 +410,11 @@ final class TurntableNSView: NSView {
             part.removeAnimation(forKey: "swing")
             part.transform = CATransform3DMakeRotation(angle, 0, 0, 1)
         }
+        arm.removeAnimation(forKey: "picture")
+        arm.contents = A.arms[G.armSprite(for: angle)]
         // Whatever step was running won't finish; end up with the arm down.
         for l in [armLift, armShadowLift] { l.removeAllAnimations() }
-        armLift.transform = CATransform3DIdentity
+        armLift.zPosition = G.armPlane
         armShadowLift.position = Self.shadowPosition(lifted: false)
         armShadowLift.opacity = Self.shadowOpacity(lifted: false)
         CATransaction.commit()
@@ -378,7 +425,7 @@ final class TurntableNSView: NSView {
         CATransaction.begin()
         CATransaction.setAnimationDuration(duration)
         CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: up ? .easeOut : .easeInEaseOut))
-        armLift.transform = up ? CATransform3DMakeScale(1.022, 1.022, 1) : CATransform3DIdentity
+        armLift.zPosition = G.armPlane + (up ? Self.liftHeight : 0)
         armShadowLift.position = Self.shadowPosition(lifted: up)
         armShadowLift.opacity = Self.shadowOpacity(lifted: up)
         CATransaction.commit()
@@ -394,11 +441,23 @@ final class TurntableNSView: NSView {
 
     // MARK: - Debugging
 
+    /// Set once a debug tour drives the turntable; the player's own state is
+    /// ignored from then on.
+    private var debugOverride = false
+
+    /// Shows the turntable as if the player were in `state`, without playing.
+    func debugApply(_ state: TurntableState) {
+        debugOverride = true
+        update(state)
+    }
+
+    var debugState: TurntableState { state }
+
     var debugDescriptionOfMotion: String {
         let deg = { (a: CGFloat) in Double(a * 180 / .pi) }
-        return String(format: "arm=%.2f° (%@) platter=%.0f° lift=%.3f discs=%d", deg(currentArmAngle), "\(armState)", deg(platter.angle),
-                      ((armLift.presentation() ?? armLift).value(forKeyPath: "transform.scale") as? NSNumber)?.doubleValue ?? 1,
-                      discs.sublayers?.count ?? 0)
+        return String(format: "arm=%.2f° (%@) picture=%d platter=%.0f° lift=%.1f discs=%d", deg(currentArmAngle), "\(armState)",
+                      A.arms.firstIndex { $0 === ((arm.presentation() ?? arm).contents as AnyObject?) } ?? -1, deg(platter.angle),
+                      (armLift.presentation() ?? armLift).zPosition - G.armPlane, discs.sublayers?.count ?? 0)
     }
 
     func debugSnapshot(to url: URL) {
@@ -556,9 +615,10 @@ private final class Spinner {
     }
 }
 
-/// One record: vinyl and label turn, the light on it and its shadow don't.
+/// One record: vinyl and label turn, the light on it and its shadow don't. It
+/// lies in the plane of a record's top; lifting it raises it in that space.
 private final class Disc {
-    let layer = CALayer()
+    let layer = CATransformLayer()
     let spinner = Spinner(image: TurntableArt.unevenness, size: TurntableArt.discSize)
     private let body = CALayer()
     private let shadow = CALayer()
@@ -569,17 +629,23 @@ private final class Disc {
     private var artworkTask: Task<Void, Never>?
 
     init(artworkURL: URL?) {
+        typealias G = TurntableGeometry
         shadow.contents = TurntableArt.discShadow
         shadow.bounds.size = TurntableArt.discShadowSize
         shadow.position = CGPoint(x: 3, y: 5)
+        shadow.zPosition = G.matTop - G.recordTop
         shadow.opacity = 0.6
         layer.addSublayer(shadow)
         layer.addSublayer(body)
 
+        // The rendered pictures, placed by their frames around the spindle.
+        func place(_ l: CALayer, _ image: CGImage, _ frame: CGRect) {
+            l.contents = image
+            l.frame = frame.offsetBy(dx: -G.spindle.x, dy: -G.spindle.y)
+            l.minificationFilter = .trilinear
+        }
         let vinyl = CALayer()
-        vinyl.contents = TurntableArt.record
-        vinyl.bounds.size = TurntableArt.discSize
-        vinyl.minificationFilter = .trilinear
+        place(vinyl, TurntableArt.record, TurntableArt.recordFrame)
         body.addSublayer(vinyl)
         body.addSublayer(spinner.layer)
         label.bounds.size = TurntableArt.labelSize
@@ -592,9 +658,7 @@ private final class Disc {
         shade.bounds.size = TurntableArt.labelSize
         shade.minificationFilter = .trilinear
         body.addSublayer(shade)
-        spindle.contents = TurntableArt.spindleCap
-        spindle.bounds.size = TurntableArt.spindleSize
-        spindle.minificationFilter = .trilinear
+        place(spindle, TurntableArt.spindle, TurntableArt.spindleFrame)
         body.addSublayer(spindle)
 
         label.contents = TurntableArt.label(artwork: nil)
@@ -645,13 +709,17 @@ private final class Disc {
         target.add(a, forKey: keyPath)
     }
 
-    /// How the shadow looks with the record held `height` above the platter.
+    /// How the shadow looks with the record held `height` above the platter
+    /// (1 = lying on it).
     private static func shadowPosition(_ height: CGFloat) -> CGPoint {
         CGPoint(x: 3 + (height - 1) * 110, y: 5 + (height - 1) * 190)
     }
 
+    /// How far above the platter, in the turntable's units, `height` is.
+    private static func elevation(_ height: CGFloat) -> CGFloat { (height - 1) * 300 }
+
     private func lift(from: CGFloat, to: CGFloat, begin: Double, duration: Double, timing: CAMediaTimingFunction) {
-        add("transform.scale", to: body, from: from, to: to, begin: begin, duration: duration, timing: timing)
+        add("zPosition", to: body, from: Self.elevation(from), to: Self.elevation(to), begin: begin, duration: duration, timing: timing)
         add("position", to: shadow, from: NSValue(point: Self.shadowPosition(from)), to: NSValue(point: Self.shadowPosition(to)),
             begin: begin, duration: duration, timing: timing)
         add("opacity", to: shadow, from: 0.6 - (from - 1) * 1.2, to: 0.6 - (to - 1) * 1.2, begin: begin, duration: duration, timing: timing)
@@ -660,7 +728,7 @@ private final class Disc {
     func leave(to point: CGPoint, height: CGFloat, fade: ClosedRange<Double>, duration: Double) {
         // Interrupted while still arriving: carry on from where it is.
         let p = layer.presentation() ?? layer
-        let scale = ((body.presentation() ?? body).value(forKeyPath: "transform.scale") as? NSNumber).map { CGFloat($0.doubleValue) } ?? 1
+        let scale = 1 + (body.presentation() ?? body).zPosition / Self.elevation(2)
         let opacity = p.opacity
         let spindleOpacity = (spindle.presentation() ?? spindle).opacity
         add("opacity", to: spindle, from: spindleOpacity, to: 0, begin: 0, duration: 0.1, timing: CAMediaTimingFunction(name: .linear))
@@ -676,5 +744,25 @@ private final class Disc {
             begin: delay, duration: duration, timing: Self.settle)
         add("opacity", to: layer, from: 0, to: 1, begin: delay, duration: duration * fadeIn, timing: CAMediaTimingFunction(name: .easeOut))
         add("opacity", to: spindle, from: 0, to: 1, begin: delay + duration * 0.55, duration: 0.12, timing: CAMediaTimingFunction(name: .linear))
+    }
+}
+
+private extension CAMediaTimingFunction {
+    /// The curve's progress at `t` (0...1 of the time), as Core Animation would
+    /// apply it.
+    func value(at t: Double) -> Double {
+        var p1: [Float] = [0, 0], p2: [Float] = [0, 0]
+        getControlPoint(at: 1, values: &p1); getControlPoint(at: 2, values: &p2)
+        func bezier(_ s: Double, _ a: Float, _ b: Float) -> Double {
+            let u = 1 - s
+            return 3 * u * u * s * Double(a) + 3 * u * s * s * Double(b) + s * s * s
+        }
+        // Find where the curve reaches time t, then read its progress there.
+        var lo = 0.0, hi = 1.0
+        for _ in 0..<40 {
+            let mid = (lo + hi) / 2
+            if bezier(mid, p1[0], p2[0]) < t { lo = mid } else { hi = mid }
+        }
+        return bezier((lo + hi) / 2, p1[1], p2[1])
     }
 }
