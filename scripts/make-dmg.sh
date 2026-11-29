@@ -20,6 +20,10 @@ trap 'hdiutil detach "/Volumes/$VOLNAME" -quiet 2>/dev/null || true; rm -rf "$WO
 # Stage contents
 mkdir -p "$STAGE/.background"
 cp -R "$APP" "$STAGE/"
+# File Provider tags the bundle in Documents after it's signed; codesign
+# rejects those attributes, so the copy that ships goes without them.
+xattr -cr "$STAGE/$(basename "$APP")"
+codesign --verify --deep --strict "$STAGE/$(basename "$APP")"
 ln -s /Applications "$STAGE/Applications"
 swift scripts/make-dmg-background.swift "$WORK/bg.png" 1
 swift scripts/make-dmg-background.swift "$WORK/bg@2x.png" 2

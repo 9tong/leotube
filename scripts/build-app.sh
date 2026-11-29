@@ -50,6 +50,12 @@ else
   echo "warning: actool not found (it needs Xcode); building without the accent color" >&2
 fi
 
-xattr -cr "$APP"  # Finder/File Provider metadata makes codesign refuse the bundle
-codesign --force --deep --sign - --entitlements Resources/LeoTube.entitlements "$APP" >/dev/null
+# Finder/File Provider metadata makes codesign refuse the bundle, and File
+# Provider can tag it again at any moment while it sits in Documents.
+for attempt in 1 2 3 4 5; do
+  xattr -cr "$APP"
+  codesign --force --deep --sign - --entitlements Resources/LeoTube.entitlements "$APP" >/dev/null 2>&1 && break
+  [ "$attempt" = 5 ] && { echo "error: couldn't sign $APP" >&2; exit 1; }
+  sleep 1
+done
 echo "Built $APP"
