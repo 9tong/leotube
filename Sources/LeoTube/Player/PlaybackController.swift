@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import SwiftUI
 import YTMusicKit
 
@@ -261,8 +262,48 @@ final class PlaybackController {
         isPlaying ? pause() : resume()
     }
 
+    // MARK: - Commands from outside the app
+
+    /// How long after the Mac wakes a "play" from outside the app is ignored.
+    static let wakeHold: TimeInterval = 5
+    private static let log = Logger(subsystem: "com.leo.LeoTube", category: "playback")
+
+    /// Play from outside the app: media keys, Control Center, headphones, or
+    /// the web page's media session (where macOS often sends the media keys).
+    /// Right after the Mac wakes, WebKit gives the page's media session a
+    /// "play" of its own, about 0.4 s in, and a paused song started playing
+    /// on every wake; nobody presses Play that fast after opening the lid.
+    func remotePlay(from source: String) {
+        if let woke = Self.lastWake, Date().timeIntervalSince(woke) < Self.wakeHold {
+            Self.log.notice("Ignored a play command from \(source, privacy: .public) \(Date().timeIntervalSince(woke), format: .fixed(precision: 2))s after waking")
+            return
+        }
+        resume()
+    }
+
+    /// Play or pause from outside the app; see `remotePlay(from:)`.
+    func remoteTogglePlayPause(from source: String) {
+        isPlaying ? pause() : remotePlay(from: source)
+    }
+
+    /// Stands in for the kernel's wake time in `LEOTUBE_DEBUG_WAKETEST`.
+    static var debugWake: Date?
+    /// Set by `LEOTUBE_DEBUG_WAKETEST`: resume() only reports that it was reached.
+    static var debugNoResume = false
+
+    /// When the Mac last woke from sleep (dark wakes included), as the kernel
+    /// recorded it: set before any app runs again, so it's already there
+    /// when the stray command arrives.
+    static var lastWake: Date? {
+        if let debugWake { return debugWake }
+        var t = timeval(), size = MemoryLayout<timeval>.size
+        guard sysctlbyname("kern.waketime", &t, &size, nil, 0) == 0, t.tv_sec > 0 else { return nil }
+        return Date(timeIntervalSince1970: Double(t.tv_sec) + Double(t.tv_usec) / 1_000_000)
+    }
+
     func resume() {
         guard current != nil else { return }
+        if Self.debugNoResume { NSLog("[wake] resume() reached"); return }
         if !engineLoadedCurrent {
             let resumeAt = timeAnchor.time
             startCurrent()
@@ -547,7 +588,7 @@ final class PlaybackController {
             switch action {
             case "next": next()
             case "previous": previous()
-            case "play": resume()
+            case "play": remotePlay(from: "the web page")
             case "pause": pause()
             case "seek": if let t { seek(to: t) }
             default: break

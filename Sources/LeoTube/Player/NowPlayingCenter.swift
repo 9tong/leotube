@@ -12,9 +12,9 @@ final class NowPlayingCenter {
 
     func configureCommands(_ player: PlaybackController) {
         let c = MPRemoteCommandCenter.shared()
-        c.playCommand.addTarget { [weak player] _ in player?.resume(); return .success }
+        c.playCommand.addTarget { [weak player] _ in player?.remotePlay(from: "the system"); return .success }
         c.pauseCommand.addTarget { [weak player] _ in player?.pause(); return .success }
-        c.togglePlayPauseCommand.addTarget { [weak player] _ in player?.togglePlayPause(); return .success }
+        c.togglePlayPauseCommand.addTarget { [weak player] _ in player?.remoteTogglePlayPause(from: "the system"); return .success }
         c.nextTrackCommand.addTarget { [weak player] _ in
             if PlayerEngine.debug { NSLog("[remote] nextTrack") }
             player?.next(); return .success

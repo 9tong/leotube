@@ -162,6 +162,11 @@ final class AppModel {
         CassetteArt.prewarm()
         defer { DebugTour.runIfRequested(self) }
         if ProcessInfo.processInfo.environment["LEOTUBE_DEBUG_MUTE"] != nil { engine.setVolume(0) }
+        if ProcessInfo.processInfo.environment["LEOTUBE_DEBUG_WAKETEST"] != nil {
+            showWelcome = false
+            Task { await runWakeTest() }
+            return
+        }
         if let dir = ProcessInfo.processInfo.environment["LEOTUBE_DEBUG_TURNTABLE"] {
             showWelcome = false
             Task { await DebugTour.turntableShots(self, dir: URL(fileURLWithPath: dir)) }
@@ -242,6 +247,46 @@ final class AppModel {
         } else if !UserDefaults.standard.bool(forKey: "guestMode") {
             showWelcome = true
         }
+    }
+
+    /// Test for `LEOTUBE_DEBUG_WAKETEST`: with a song loaded but paused, sends
+    /// the "play" WebKit gives the web page's media session when the Mac wakes,
+    /// as if the Mac had just woken. The song has to stay paused; later, the same
+    /// commands have to reach resume(). Nothing plays: resume() only logs.
+    private func runWakeTest() async {
+        let id = "dQw4w9WgXcQ"
+        guard let q = try? await client.next(WatchTarget(videoId: id, playlistId: "RDAMVM" + id, params: "wAEB")) else {
+            NSLog("[wake] couldn't load a queue"); return
+        }
+        PlaybackController.debugNoResume = true
+        player.debugShowQueue(q.items, source: "Radio")
+        // Wait for the hidden web page and its media session hooks.
+        for _ in 0..<60 {
+            if (try? await engine.webView.evaluateJavaScript("!!window.__lt")) as? Bool == true { break }
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        func report(_ step: String) {
+            let held = PlaybackController.lastWake.map { Date().timeIntervalSince($0) < PlaybackController.wakeHold } ?? false
+            NSLog("[wake] %@ playing=%d held=%d current=%@", step, player.isPlaying ? 1 : 0, held ? 1 : 0, player.current?.title ?? "-")
+        }
+        report("loaded")
+        PlaybackController.debugWake = Date().addingTimeInterval(-0.4)
+        _ = try? await engine.webView.evaluateJavaScript("window.webkit.messageHandlers.lt.postMessage({ type: 'remote', action: 'play' }); 1")
+        try? await Task.sleep(for: .seconds(1))
+        report("page-play-after-wake")
+        player.remotePlay(from: "the system")
+        player.remoteTogglePlayPause(from: "the system")
+        try? await Task.sleep(for: .seconds(1))
+        report("system-play-after-wake")
+        PlaybackController.debugWake = Date().addingTimeInterval(-PlaybackController.wakeHold - 1)
+        report("later")
+        // Long after waking, Play from outside has to get through again.
+        _ = try? await engine.webView.evaluateJavaScript("window.webkit.messageHandlers.lt.postMessage({ type: 'remote', action: 'play' }); 1")
+        try? await Task.sleep(for: .seconds(1))
+        player.remotePlay(from: "the system")
+        PlaybackController.debugWake = nil
+        report("kernel")
+        NSLog("[wake] done")
     }
 
     /// Test for `LEOTUBE_DEBUG_HOLDTEST`: pauses the song, then has the web
