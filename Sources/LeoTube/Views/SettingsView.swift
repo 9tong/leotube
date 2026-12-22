@@ -12,7 +12,7 @@ struct SettingsView: View {
                         ArtworkView(artwork: app.auth.account?.avatar, size: 96, circle: true, placeholderSymbol: "person.fill")
                             .frame(width: 40, height: 40)
                         VStack(alignment: .leading) {
-                            Text(app.auth.account?.name ?? "Signed in").font(.headline)
+                            Text(app.auth.account?.name ?? String(localized: "Signed in")).font(.headline)
                             if let h = app.auth.account?.handle { Text(h).foregroundStyle(.secondary) }
                         }
                         Spacer()
@@ -37,12 +37,16 @@ struct SettingsView: View {
                 .pickerStyle(.segmented)
             }
             Section {
-                TextField("Language (hl)", text: $app.contentLanguage)
-                TextField("Region (gl)", text: $app.contentRegion)
+                Picker("Language", selection: $app.contentLanguage) {
+                    ForEach(ContentLocale.languages(including: app.contentLanguage)) { Text($0.name).tag($0.id) }
+                }
+                Picker("Region", selection: $app.contentRegion) {
+                    ForEach(ContentLocale.regions(including: app.contentRegion)) { Text($0.name).tag($0.id) }
+                }
             } header: {
                 Text("Content")
             } footer: {
-                Text("Controls the language and country of recommendations, charts and titles, e.g. “en” / “US”, “zh-CN” / “CN”, “ja” / “JP”.")
+                Text("For recommendations, charts and titles from YouTube Music. LeoTube’s own menus follow your Mac’s language.")
             }
             Section("Playback") {
                 Toggle("Autoplay similar music when the queue ends", isOn: Binding(

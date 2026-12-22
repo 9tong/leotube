@@ -5,12 +5,16 @@ public enum YTMusicError: LocalizedError {
     case http(Int, String?)
     case notSignedIn
     case invalidResponse
+    /// YouTube answered, but didn't make the change.
+    case rejected
 
     public var errorDescription: String? {
         switch self {
-        case .http(let code, let msg): return msg ?? "Request failed (\(code))"
-        case .notSignedIn: return "Sign in to use this feature."
-        case .invalidResponse: return "Unexpected response from YouTube Music."
+        case .http(401, _): return String(localized: "Your YouTube sign-in has expired. Sign in again.")
+        case .http(let code, let msg): return msg ?? String(localized: "Request failed (\(code))")
+        case .notSignedIn: return String(localized: "Sign in to use this feature.")
+        case .invalidResponse: return String(localized: "Unexpected response from YouTube Music.")
+        case .rejected: return String(localized: "YouTube Music didn’t make that change.")
         }
     }
 }
@@ -40,7 +44,7 @@ public actor YTMusicClient {
     }()
 
     private let session: URLSession
-    private var cookieProvider: CookieProvider?
+    private let cookieProvider: CookieProvider?
     private var visitorData: String?
     public private(set) var language: String
     public private(set) var region: String
@@ -57,7 +61,6 @@ public actor YTMusicClient {
         self.cookieProvider = cookieProvider
     }
 
-    public func setCookieProvider(_ p: CookieProvider?) { cookieProvider = p }
     public func setLocale(language: String, region: String) {
         self.language = language
         self.region = region
@@ -149,15 +152,8 @@ public actor YTMusicClient {
         try await browse("FEmusic_home", params: params)
     }
 
-    public func continuation(_ token: String, endpoint: String = "browse") async throws -> ContinuationResult {
-        let json = try await post(endpoint, body: ["continuation": token])
-        return Parser.continuation(json)
-    }
-
-    public func rawBrowse(_ id: String, params: String? = nil) async throws -> JSON {
-        var body: [String: Any] = ["browseId": id]
-        if let p = params { body["params"] = p }
-        return try await post("browse", body: body)
+    public func continuation(_ token: String) async throws -> ContinuationResult {
+        Parser.continuation(try await post("browse", body: ["continuation": token]))
     }
 
     // MARK: - Search
@@ -231,8 +227,11 @@ public actor YTMusicClient {
     public func createPlaylist(title: String, description: String = "", privacy: String = "PRIVATE",
                                videoIds: [String] = []) async throws -> String? {
         var body: [String: Any] = ["title": title, "description": description, "privacyStatus": privacy]
-        if !videoIds.isEmpty { body["videoIds"] = videoIds }
-        return try await post("playlist/create", body: body)["playlistId"].string
+        // The rest are added afterwards, in batches.
+        if !videoIds.isEmpty { body["videoIds"] = Array(videoIds.prefix(100)) }
+        let id = try await post("playlist/create", body: body)["playlistId"].string
+        if let id, videoIds.count > 100 { try await addToPlaylist(id, videoIds: Array(videoIds.dropFirst(100))) }
+        return id
     }
 
     public func deletePlaylist(_ playlistId: String) async throws {
@@ -240,14 +239,27 @@ public actor YTMusicClient {
     }
 
     public func addToPlaylist(_ playlistId: String, videoIds: [String]) async throws {
-        let actions = videoIds.map {
-            ["action": "ACTION_ADD_VIDEO", "addedVideoId": $0, "dedupeOption": "DEDUPE_OPTION_SKIP"]
+        // In batches: a long playlist can hold thousands of songs.
+        for start in stride(from: 0, to: videoIds.count, by: 100) {
+            let actions = videoIds[start..<min(start + 100, videoIds.count)].map {
+                ["action": "ACTION_ADD_VIDEO", "addedVideoId": $0, "dedupeOption": "DEDUPE_OPTION_SKIP"]
+            }
+            try await editPlaylist(playlistId, actions: actions)
         }
-        _ = try await post("browse/edit_playlist", body: ["playlistId": playlistId, "actions": actions])
     }
 
     public func removeFromPlaylist(_ playlistId: String, videoId: String, setVideoId: String) async throws {
         let action: [String: Any] = ["action": "ACTION_REMOVE_VIDEO", "setVideoId": setVideoId, "removedVideoId": videoId]
-        _ = try await post("browse/edit_playlist", body: ["playlistId": playlistId, "actions": [action]])
+        try await editPlaylist(playlistId, actions: [action])
+    }
+
+    private func editPlaylist(_ playlistId: String, actions: [[String: Any]]) async throws {
+        let json = try await post("browse/edit_playlist", body: ["playlistId": playlistId, "actions": actions])
+        try Self.checkEdit(json)
+    }
+
+    /// Refused edits come back as a successful request that says "STATUS_FAILED".
+    static func checkEdit(_ json: JSON) throws {
+        if let status = json["status"].string, !status.contains("SUCCEEDED") { throw YTMusicError.rejected }
     }
 }

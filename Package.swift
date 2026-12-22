@@ -16,6 +16,15 @@ let package = Package(
         .executableTarget(
             name: "LeoTube",
             dependencies: ["YTMusicKit"],
+            swiftSettings: [
+                .swiftLanguageMode(.v5),
+                // Screenshot tours and playback tests (see README); not in releases.
+                .define("LEOTUBE_TOOLS", .when(configuration: .debug)),
+            ]
+        ),
+        .testTarget(
+            name: "LeoTubeTests",
+            dependencies: ["LeoTube", "YTMusicKit"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .executableTarget(

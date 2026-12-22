@@ -18,7 +18,7 @@ struct CassettePlayer: View {
 
     var body: some View {
         let p = app.player
-        let tape = Tape(queue: p.queue, index: p.index, duration: p.duration)
+        let tape = Tape(queue: p.queue.entries, index: p.index, duration: p.duration)
         CassetteRepresentable(
             state: CassetteState(
                 trackID: p.current.map { $0.videoId ?? $0.id },
@@ -26,7 +26,7 @@ struct CassettePlayer: View {
                 title: tape?.title ?? "",
                 artist: tape?.artist ?? "",
                 artworkURL: p.current?.artwork.url(size: 544),
-                nextArtworkURL: p.upNext.first?.artwork.url(size: 544),
+                nextArtworkURL: p.queue.next?.item.artwork.url(size: 544),
                 order: p.index,
                 isPlaying: p.isPlaying,
                 isBuffering: p.isBuffering,
@@ -65,15 +65,15 @@ struct CassettePlayer: View {
         var id: String, title: String, artist: String
         var start: Double, length: Double
 
-        init?(queue: [MediaItem], index: Int, duration: Double) {
+        init?(queue: [PlayQueue.Entry], index: Int, duration: Double) {
             guard queue.indices.contains(index) else { return nil }
-            let item = queue[index]
+            let item = queue[index].item
             let key = Self.key(item)
             (id, title, artist) = (key, item.album?.name ?? item.title, item.artistLine)
             var lo = index, hi = index
-            while lo > 0, Self.key(queue[lo - 1]) == key { lo -= 1 }
-            while hi + 1 < queue.count, Self.key(queue[hi + 1]) == key { hi += 1 }
-            let seconds = { (i: Int) in i == index && duration > 0 ? duration : queue[i].durationSeconds ?? 210 }
+            while lo > 0, Self.key(queue[lo - 1].item) == key { lo -= 1 }
+            while hi + 1 < queue.count, Self.key(queue[hi + 1].item) == key { hi += 1 }
+            let seconds = { (i: Int) in i == index && duration > 0 ? duration : queue[i].item.durationSeconds ?? 210 }
             start = (lo..<index).reduce(0) { $0 + seconds($1) }
             length = (lo...hi).reduce(0) { $0 + seconds($1) }
         }

@@ -40,6 +40,9 @@ cp -R Resources/Turntable "$APP/Contents/Resources/Turntable"
 # And its cassette player, made the same way by scripts/render-cassette.swift.
 cp -R Resources/Cassette "$APP/Contents/Resources/Cassette"
 
+# Translations. English is in the code.
+cp -R Resources/*.lproj "$APP/Contents/Resources/"
+
 # The app's accent color. Without it the sidebar uses the system's blue. actool
 # comes with Xcode, not the Command Line Tools.
 if xcrun --find actool >/dev/null 2>&1; then

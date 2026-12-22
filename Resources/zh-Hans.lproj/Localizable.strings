@@ -1,0 +1,250 @@
+/* Simplified Chinese. scripts/check-strings.sh lists strings missing here. */
+
+/* Navigation */
+"Home" = "主页";
+"Explore" = "探索";
+"Search" = "搜索";
+"Library" = "音乐库";
+"Your Library" = "你的音乐库";
+"Your Music" = "你的音乐";
+"Playlists" = "播放列表";
+"Songs" = "歌曲";
+"Albums" = "专辑";
+"Artists" = "音乐人";
+"Podcasts" = "播客";
+"History" = "历史记录";
+"Videos" = "视频";
+"Episodes" = "分集";
+"Profiles" = "个人资料";
+"Liked Music" = "喜欢的音乐";
+"Auto playlist" = "自动播放列表";
+"Show all" = "显示全部";
+"Refresh" = "刷新";
+
+/* Kinds of items */
+"Song" = "歌曲";
+"Video" = "视频";
+"Album" = "专辑";
+"Single" = "单曲";
+"Playlist" = "播放列表";
+"Artist" = "音乐人";
+"Profile" = "个人资料";
+"Podcast" = "播客";
+"Episode" = "分集";
+"Title" = "标题";
+"Explicit" = "含露骨内容";
+
+/* Playback */
+"Play" = "播放";
+"Pause" = "暂停";
+"Previous" = "上一首";
+"Next" = "下一首";
+"Shuffle" = "随机播放";
+"Shuffle play" = "随机播放";
+"Repeat: %@" = "循环播放：%@";
+"Off" = "关闭";
+"All" = "全部";
+"One" = "单曲";
+"Volume" = "音量";
+"Volume Up" = "调高音量";
+"Volume Down" = "调低音量";
+"Mute" = "静音";
+"Unmute" = "取消静音";
+"Skip Forward 10s" = "快进 10 秒";
+"Skip Back 10s" = "快退 10 秒";
+"Position in song" = "播放进度";
+"%@ of %@" = "%1$@，共 %2$@";
+"Ad" = "广告";
+"AD" = "广告";
+"Controls" = "控制";
+"Like Current Song" = "喜欢当前歌曲";
+"Not Playing" = "未在播放";
+"Nothing playing" = "未在播放";
+"Pick something to listen to" = "挑点想听的吧";
+"Sign in to play" = "登录后播放";
+"Radio" = "电台";
+"Radio · %@" = "电台 · %@";
+"%@ · Top songs" = "%@ · 热门歌曲";
+"Library songs" = "音乐库歌曲";
+"Autoplay · similar to %@" = "自动播放 · 与“%@”类似";
+
+/* Queue */
+"Up Next" = "接下来播放";
+"Next Up" = "接下来播放";
+"Next · %@" = "接下来 · %@";
+"%lld up next" = "接下来 %lld 首";
+"Queue" = "播放队列";
+"Show Queue" = "显示播放队列";
+"Played" = "已播放";
+"Clear" = "清空";
+"Queue is empty" = "播放队列为空";
+"Songs you play will show up here." = "你播放的歌曲会显示在这里。";
+"Play Again" = "再次播放";
+"Play Now" = "立即播放";
+"Remove from Queue" = "从队列中移除";
+"Autoplay" = "自动播放";
+"Keep playing similar music when the queue ends" = "队列播完后继续播放类似的音乐";
+"Playing “%@” next" = "接下来播放“%@”";
+"%lld songs will play next" = "接下来播放这 %lld 首歌曲";
+"Added “%@” to queue" = "已将“%@”加入队列";
+"Added %lld songs to queue" = "已将 %lld 首歌曲加入队列";
+
+/* Lyrics and related music */
+"Lyrics" = "歌词";
+"Show Lyrics" = "显示歌词";
+"Related" = "相关内容";
+"No lyrics" = "没有歌词";
+"Lyrics aren’t available for this song." = "这首歌暂无歌词。";
+"Couldn’t load the lyrics" = "无法加载歌词";
+"No related music" = "没有相关音乐";
+"Couldn’t load related music" = "无法加载相关音乐";
+
+/* Now Playing */
+"Now Playing" = "正在播放";
+"Close Now Playing" = "关闭“正在播放”";
+"Open Now Playing" = "打开“正在播放”";
+"Full Screen Player" = "全屏播放器";
+"Now Playing Style" = "“正在播放”样式";
+"Now Playing style" = "“正在播放”样式";
+"Turntable" = "唱机";
+"Cassette Player" = "卡带机";
+"PLAYING FROM" = "播放来源";
+"Close (Esc)" = "关闭 (Esc)";
+"Library and Playlists" = "音乐库和播放列表";
+"Hide Library and Playlists" = "隐藏音乐库和播放列表";
+"Hide Up Next" = "隐藏接下来播放";
+"Back to Library" = "返回音乐库";
+
+/* Item menus */
+"More" = "更多";
+"Open" = "打开";
+"Play Next" = "接下来播放";
+"Add to Queue" = "加入队列";
+"Start Radio" = "开启电台";
+"Add to Playlist" = "添加到播放列表";
+"Add to Liked Music" = "添加到喜欢的音乐";
+"Remove from Liked Music" = "从喜欢的音乐中移除";
+"Save to Library" = "保存到音乐库";
+"Remove from Library" = "从音乐库中移除";
+"Remove from This Playlist" = "从此播放列表中移除";
+"Go to Artist" = "前往音乐人";
+"Go to Album" = "前往专辑";
+"Copy Link" = "拷贝链接";
+"Link copied" = "链接已拷贝";
+"Open in Browser" = "在浏览器中打开";
+"Subscribe" = "订阅";
+"Subscribed" = "已订阅";
+
+/* Playlists */
+"New Playlist" = "新建播放列表";
+"New Playlist…" = "新建播放列表…";
+"Starting with “%@”" = "从“%@”开始";
+"Starting with %lld songs" = "从 %lld 首歌曲开始";
+"Starting with all the songs in this list" = "包含此列表中的所有歌曲";
+"Description" = "描述";
+"Privacy" = "隐私";
+"Private" = "私享";
+"Unlisted" = "不公开列出";
+"Public" = "公开";
+"Create" = "创建";
+"Cancel" = "取消";
+"Delete Playlist" = "删除播放列表";
+"Delete Playlist…" = "删除播放列表…";
+"Delete “%@”?" = "要删除“%@”吗？";
+"This permanently deletes the playlist from your YouTube Music library." = "这会从你的 YouTube Music 音乐库中永久删除此播放列表。";
+"Click to expand" = "点按以展开";
+"No tracks" = "没有曲目";
+"This collection is empty." = "这里还没有内容。";
+"This collection is empty" = "这里还没有内容";
+"There are no songs to add" = "没有可添加的歌曲";
+
+/* Messages */
+"Added “%@” to your library" = "已将“%@”添加到你的音乐库";
+"Removed “%@” from your library" = "已将“%@”从你的音乐库中移除";
+"Subscribed to %@" = "已订阅%@";
+"Unsubscribed from %@" = "已取消订阅%@";
+"Added to %@" = "已添加到“%@”";
+"Created “%@”" = "已创建“%@”";
+"Deleted “%@”" = "已删除“%@”";
+"Removed “%@”" = "已移除“%@”";
+"Couldn’t update rating: %@" = "无法更新评分：%@";
+"Can’t play “%@”: %@" = "无法播放“%1$@”：%2$@";
+"Playback stopped: %@" = "播放已停止：%@";
+"Nothing to play here" = "这里没有可播放的内容";
+"The song didn’t start" = "歌曲未能开始播放";
+"The player keeps stopping. Try again in a moment." = "播放器反复停止运行，请稍后再试。";
+"Loading…" = "正在加载…";
+"Couldn’t load this page" = "无法加载此页面";
+"Couldn’t load more" = "无法加载更多";
+"Try Again" = "重试";
+"Request failed (%lld)" = "请求失败 (%lld)";
+"Your YouTube sign-in has expired. Sign in again." = "你的 YouTube 登录已过期，请重新登录。";
+"Sign in to use this feature." = "登录后才能使用此功能。";
+"Unexpected response from YouTube Music." = "YouTube Music 返回了意外的响应。";
+"YouTube Music didn’t make that change." = "YouTube Music 未能完成此更改。";
+
+/* Pages */
+"Good morning" = "早上好";
+"Good afternoon" = "下午好";
+"Good evening" = "晚上好";
+"%@, %@" = "%1$@，%2$@";
+"Your personal mix of music, picked for you." = "为你挑选的专属音乐。";
+"Sign in for recommendations tuned to your taste." = "登录后即可获得符合你口味的推荐。";
+"New releases, charts and every mood in music." = "新歌、排行榜，还有适合各种心情的音乐。";
+"Find songs, albums, artists and podcasts — or browse by mood." = "搜索歌曲、专辑、音乐人和播客，或按心情浏览。";
+"Songs, albums, artists, podcasts" = "歌曲、专辑、音乐人、播客";
+"Results for “%@”" = "“%@”的搜索结果";
+"Top result" = "最佳结果";
+"Popular" = "热门";
+"About" = "简介";
+"Read more" = "展开";
+"Show less" = "收起";
+"Scroll back" = "向左滚动";
+"Scroll forward" = "向右滚动";
+"Nothing here yet" = "这里还没有内容";
+"Items you save on YouTube Music will show up here." = "你在 YouTube Music 上保存的内容会显示在这里。";
+"Every song you’ve given a thumbs up" = "你点过赞的所有歌曲";
+"No saved albums" = "没有保存的专辑";
+"No saved songs" = "没有保存的歌曲";
+
+/* Account */
+"Account" = "帐户";
+"Sign In" = "登录";
+"Sign In…" = "登录…";
+"Sign Out" = "退出登录";
+"Signed in" = "已登录";
+"Signed in as %@" = "已登录为 %@";
+"Signed out" = "已退出登录";
+"Not signed in" = "未登录";
+"Sign in to YouTube Music" = "登录 YouTube Music";
+"Sign in to see your playlists, liked songs, albums and listening history." = "登录后即可查看你的播放列表、喜欢的歌曲、专辑和收听记录。";
+"Sign in to play your playlists, albums and songs from here." = "登录后即可在这里播放你的播放列表、专辑和歌曲。";
+"Sign in to keep listening — YouTube is asking to verify you" = "请登录以继续收听：YouTube 要求验证你的身份";
+"Your account stays on this Mac — LeoTube talks to Google directly." = "你的帐户只保存在这台 Mac 上，LeoTube 直接与 Google 通信。";
+"Open YouTube Music in Browser" = "在浏览器中打开 YouTube Music";
+
+/* Welcome */
+"YouTube Music, beautifully native on your Mac." = "YouTube Music，在 Mac 上的原生体验。";
+"Made for you" = "为你打造";
+"Your mixes, Albums for You and daily picks" = "你的合辑、专辑推荐和每日精选";
+"Premium aware" = "支持 Premium";
+"Ad-free, high quality with your subscription" = "订阅后无广告、高音质";
+"Truly native" = "真正原生";
+"Media keys, Control Center and Liquid Glass" = "媒体按键、控制中心和液态玻璃";
+"Sign in with Google" = "使用 Google 帐户登录";
+"Continue without signing in" = "不登录，继续使用";
+"Not affiliated with Google or YouTube." = "与 Google 或 YouTube 无关联。";
+
+/* Settings */
+"Settings…" = "设置…";
+"Appearance" = "外观";
+"Theme" = "主题";
+"Dark" = "深色";
+"System" = "跟随系统";
+"Light" = "浅色";
+"Content" = "内容";
+"Language" = "语言";
+"Region" = "地区";
+"For recommendations, charts and titles from YouTube Music. LeoTube’s own menus follow your Mac’s language." = "用于 YouTube Music 的推荐、排行榜和标题。LeoTube 自身的菜单使用 Mac 的语言。";
+"Playback" = "播放";
+"Autoplay similar music when the queue ends" = "队列播完后自动播放类似的音乐";

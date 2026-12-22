@@ -12,18 +12,18 @@ struct ItemMenu: View {
         if playable {
             Button("Play", systemImage: "play.fill") { app.play(item) }
             Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
-                Task { app.player.playNext(await app.player.tracks(for: item)) }
+                app.playNext(item)
             }
             Button("Add to Queue", systemImage: "text.append") {
-                Task { app.player.addToQueue(await app.player.tracks(for: item)) }
+                app.addToQueue(item)
             }
             Button("Start Radio", systemImage: "dot.radiowaves.left.and.right") { app.startRadio(item) }
             Divider()
             Menu("Add to Playlist", systemImage: "music.note.list") {
                 Button("New Playlist…", systemImage: "plus") { app.beginNewPlaylist(with: [item]) }
-                if !app.editablePlaylists.isEmpty { Divider() }
-                ForEach(app.editablePlaylists) { p in
-                    Button(p.title) { app.add([item], toPlaylist: p) }
+                if !app.library.editablePlaylists.isEmpty { Divider() }
+                ForEach(app.library.editablePlaylists) { p in
+                    Button(p.title) { if app.requireSignIn() { app.library.add([item], to: p) } }
                 }
             }
         }
@@ -34,9 +34,9 @@ struct ItemMenu: View {
             }
         }
         if item.kind.isCollection, item.savedID != nil || item.browse != nil {
-            let saved = item.savedID.flatMap { app.savedChanges[$0] } ?? false
+            let saved = app.library.isSaved(item)
             Button(saved ? "Remove from Library" : "Save to Library", systemImage: saved ? "minus.circle" : "plus.circle") {
-                app.setSaved(!saved, item: item)
+                if app.requireSignIn() { app.library.setSaved(!saved, item: item) }
             }
         }
         Divider()
@@ -99,6 +99,7 @@ struct ExplicitBadge: View {
             .frame(width: 14, height: 14)
             .background(RoundedRectangle(cornerRadius: 3).fill(.secondary.opacity(0.35)))
             .foregroundStyle(.primary.opacity(0.8))
+            .accessibilityLabel("Explicit")
     }
 }
 
@@ -122,5 +123,6 @@ struct LikeButton: View {
         .buttonStyle(.plain)
         .opacity(alwaysVisible || liked ? 1 : 0)
         .help(liked ? "Remove from Liked Music" : "Add to Liked Music")
+        .accessibilityLabel(liked ? "Remove from Liked Music" : "Add to Liked Music")
     }
 }

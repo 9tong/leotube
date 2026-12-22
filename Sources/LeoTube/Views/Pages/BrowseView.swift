@@ -19,13 +19,13 @@ struct BrowseView: View {
                     GenericPageView(target: target, loader: loader)
                 }
             } else if let err = loader.error {
-                ErrorView(message: err) { Task { await loader.load(app, target: target, force: true) } }
+                ErrorView(message: err) { Task { await loader.load(app.pages, target: target) } }
             } else {
                 LoadingView()
             }
         }
-        .task(id: TaskKey(target: target, session: app.sessionID)) {
-            await loader.load(app, target: target)
+        .task(id: app.pages.key(target)) {
+            await loader.load(app.pages, target: target)
         }
     }
 }
@@ -49,15 +49,9 @@ struct GenericPageView: View {
                     }
                     ForEach(page.shelves) { shelf in
                         ShelfView(shelf: shelf, playsAsList: true)
-                        if shelf.continuation != nil {
-                            ProgressView().frame(maxWidth: .infinity)
-                                .task { await loader.loadMoreItems(app, shelfID: shelf.id) }
-                        }
+                        LoadMoreRow(loader: loader, shelfID: shelf.id)
                     }
-                    if page.continuation != nil {
-                        ProgressView().frame(maxWidth: .infinity).padding()
-                            .task { await loader.loadMore(app) }
-                    }
+                    LoadMoreRow(loader: loader)
                     if page.shelves.isEmpty {
                         ContentUnavailableView("Nothing here yet", systemImage: "music.note.list")
                             .frame(maxWidth: .infinity, minHeight: 300)

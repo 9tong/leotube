@@ -68,8 +68,7 @@ public enum Parser {
     static func kind(forPageType t: String?, firstSubtitle: String?) -> ItemKind {
         switch t {
         case "MUSIC_PAGE_TYPE_ALBUM", "MUSIC_PAGE_TYPE_AUDIOBOOK":
-            let f = firstSubtitle?.lowercased() ?? ""
-            return (f == "single" || f == "ep") ? .single : .album
+            return singleWords.contains(firstSubtitle?.lowercased() ?? "") ? .single : .album
         case "MUSIC_PAGE_TYPE_PLAYLIST": return .playlist
         case "MUSIC_PAGE_TYPE_ARTIST", "MUSIC_PAGE_TYPE_LIBRARY_ARTIST": return .artist
         case "MUSIC_PAGE_TYPE_USER_CHANNEL": return .profile
@@ -78,6 +77,11 @@ public enum Parser {
         default: return .navigation
         }
     }
+
+    /// How YouTube labels singles and EPs, in the languages LeoTube offers.
+    private static let singleWords: Set<String> = [
+        "single", "ep", "单曲", "單曲", "シングル", "싱글", "sencillo", "singolo", "singel", "singiel", "сингл", "tekli", "đĩa đơn", "ซิงเกิล",
+    ]
 
     /// Splits subtitle runs into artist links and an album link.
     static func links(from runs: [JSON]) -> (artists: [EntityLink], album: EntityLink?) {
@@ -113,6 +117,24 @@ public enum Parser {
         return nil
     }
 
+    /// The entry in an item's menu that saves it to the library, or removes it:
+    /// what it would do now says whether the item is saved.
+    static func library(fromMenu menu: JSON) -> (saved: Bool?, playlistId: String?) {
+        for entry in menu.path("menuRenderer.items").array {
+            let t = entry["toggleMenuServiceItemRenderer"]
+            let like = t.path("defaultServiceEndpoint.likeEndpoint")
+            if let id = like.path("target.playlistId").string {
+                return (like["status"].string.map { $0 != "LIKE" }, id)
+            }
+            switch t.path("defaultIcon.iconType").string {
+            case "BOOKMARK_BORDER": return (false, nil)
+            case "BOOKMARK": return (true, nil)
+            default: continue
+            }
+        }
+        return (nil, nil)
+    }
+
     static func playTarget(fromOverlay overlay: JSON) -> WatchTarget? {
         watchTarget(overlay.path("musicItemThumbnailOverlayRenderer.content.musicPlayButtonRenderer.playNavigationEndpoint"))
     }
@@ -142,14 +164,15 @@ public enum Parser {
         let art = artwork(r["thumbnailRenderer"])
         let play = playTarget(fromOverlay: r["thumbnailOverlay"])
         let explicit = hasExplicitBadge(r["subtitleBadges"])
+        let library = library(fromMenu: r["menu"])
 
         if let b = browseTarget(nav) {
             var k = kind(forPageType: b.pageType, firstSubtitle: subRuns.first?["text"].string)
             if k == .navigation, b.browseId.hasPrefix("MPRE") { k = .album }
             if k == .navigation, b.browseId.hasPrefix("VL") { k = .playlist }
             return MediaItem(id: b.browseId, kind: k, title: title, subtitle: subtitle, artists: artists,
-                             album: album, artwork: art, playlistId: play?.playlistId, browse: b, play: play,
-                             explicit: explicit)
+                             album: album, artwork: art, playlistId: play?.playlistId ?? library.playlistId, browse: b,
+                             play: play, explicit: explicit, saved: library.saved)
         }
         if let w = watchTarget(nav) {
             let k: ItemKind = w.videoId == nil ? .playlist : kind(forVideoType: musicVideoType(nav))
@@ -192,9 +215,10 @@ public enum Parser {
                 return MediaItem(id: v, kind: .episode, title: title, subtitle: subtitle, artists: artists,
                                  artwork: art, videoId: v, browse: b, play: overlayPlay, duration: duration)
             }
+            let library = library(fromMenu: r["menu"])
             return MediaItem(id: b.browseId, kind: k, title: title, subtitle: subtitle, artists: artists,
-                             album: album, artwork: art, playlistId: overlayPlay?.playlistId, browse: b,
-                             play: overlayPlay, duration: duration, index: index, explicit: explicit)
+                             album: album, artwork: art, playlistId: overlayPlay?.playlistId ?? library.playlistId, browse: b,
+                             play: overlayPlay, duration: duration, index: index, explicit: explicit, saved: library.saved)
         }
         guard let vid = videoId else { return nil }
         var vtype = musicVideoType(titleNav)
@@ -258,15 +282,19 @@ public enum Parser {
         let art = artwork(r["thumbnail"])
         let nav = r["title"].runs.first?["navigationEndpoint"] ?? r["onTap"]
         let tapNav = r["onTap"].exists ? r["onTap"] : nav
+        // "Album • Taylor Swift • 2014": the first part says what it is.
+        let runs = r["subtitle"].runs
+        let label = runs.count > 1 && runs[0]["navigationEndpoint"].isNull ? runs[0]["text"].string : nil
         if let b = browseTarget(tapNav) ?? browseTarget(nav) {
             let k = kind(forPageType: b.pageType, firstSubtitle: r["subtitle"].runs.first?["text"].string)
+            let library = library(fromMenu: r["menu"])
             return MediaItem(id: b.browseId, kind: k, title: title, subtitle: subtitle, artists: artists,
-                             album: album, artwork: art, browse: b)
+                             album: album, artwork: art, playlistId: library.playlistId, browse: b, extra: label, saved: library.saved)
         }
         if let w = watchTarget(tapNav) ?? watchTarget(nav), let v = w.videoId {
             return MediaItem(id: v, kind: kind(forVideoType: musicVideoType(tapNav)), title: title,
                              subtitle: subtitle, artists: artists, album: album, artwork: art, videoId: v,
-                             play: w)
+                             play: w, extra: label)
         }
         return nil
     }

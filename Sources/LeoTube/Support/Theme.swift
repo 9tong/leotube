@@ -36,9 +36,9 @@ func formatTime(_ t: Double) -> String {
 
 func greeting() -> String {
     switch Calendar.current.component(.hour, from: Date()) {
-    case 5..<12: return "Good morning"
-    case 12..<18: return "Good afternoon"
-    default: return "Good evening"
+    case 5..<12: return String(localized: "Good morning")
+    case 12..<18: return String(localized: "Good afternoon")
+    default: return String(localized: "Good evening")
     }
 }
 
@@ -56,15 +56,15 @@ extension MediaItem {
 
     var kindLabel: String {
         switch kind {
-        case .song: return "Song"
-        case .video: return "Video"
-        case .album: return "Album"
-        case .single: return "Single"
-        case .playlist: return "Playlist"
-        case .artist: return "Artist"
-        case .profile: return "Profile"
-        case .podcast: return "Podcast"
-        case .episode: return "Episode"
+        case .song: return String(localized: "Song")
+        case .video: return String(localized: "Video")
+        case .album: return String(localized: "Album")
+        case .single: return String(localized: "Single")
+        case .playlist: return String(localized: "Playlist")
+        case .artist: return String(localized: "Artist")
+        case .profile: return String(localized: "Profile")
+        case .podcast: return String(localized: "Podcast")
+        case .episode: return String(localized: "Episode")
         default: return ""
         }
     }
@@ -109,13 +109,24 @@ extension View {
     }
 }
 
+extension View {
+    /// Makes a card or row that reacts to clicks one element for VoiceOver:
+    /// a button, with the buttons inside it as its other actions.
+    func actsAsButton(_ action: @escaping () -> Void) -> some View {
+        accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction(.default, action)
+    }
+}
+
 /// Circular icon button rendered on Liquid Glass.
 struct GlassIconButton: View {
     var systemName: String
     var size: CGFloat = 36
     var iconScale: CGFloat = 0.42
     var tint: Color? = nil
-    var help: String = ""
+    /// Its tooltip and its name for VoiceOver.
+    var help: LocalizedStringKey
     var action: () -> Void
 
     var body: some View {
@@ -128,6 +139,7 @@ struct GlassIconButton: View {
         .buttonStyle(.plain)
         .glassEffect(tint.map { .regular.tint($0).interactive() } ?? .regular.interactive(), in: Circle())
         .help(help)
+        .accessibilityLabel(help)
     }
 }
 
@@ -169,6 +181,7 @@ struct PlayCircleButton: View {
             .scaleEffect(hovering ? 1.06 : 1)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(isPlaying ? "Pause" : "Play")
         .onHover { h in withAnimation(.spring(duration: 0.25)) { hovering = h } }
     }
 }
@@ -187,10 +200,6 @@ struct EqualizerBars: View {
     }
 }
 
-/// Bouncing bars driven by Core Animation, so they cost nothing on the main
-/// thread. An animated SF Symbol here (`symbolEffect(.variableColor)`) made
-/// SwiftUI redraw the surrounding list every frame, and scrolling any list
-/// that showed the playing song stalled for seconds at a time.
 /// A spinning arc. Drawn with Core Animation rather than `ProgressView`,
 /// whose system spinner turns light in the dark player bar and disappears on
 /// the white play button.
@@ -246,6 +255,10 @@ struct LoadingRing: NSViewRepresentable {
     }
 }
 
+/// Bouncing bars driven by Core Animation, so they cost nothing on the main
+/// thread. An animated SF Symbol here (`symbolEffect(.variableColor)`) made
+/// SwiftUI redraw the surrounding list every frame, and scrolling any list
+/// that showed the playing song stalled for seconds at a time.
 private struct EqualizerBarsLayer: NSViewRepresentable {
     var animating: Bool
     var color: NSColor
@@ -339,7 +352,6 @@ struct SectionHeader: View {
     var title: String
     var strapline: String?
     var artwork: Artwork?
-    var moreTitle = "Show all"
     var onMore: (() -> Void)?
 
     var body: some View {
@@ -360,7 +372,7 @@ struct SectionHeader: View {
             }
             Spacer()
             if let onMore {
-                Button(moreTitle, action: onMore)
+                Button("Show all", action: onMore)
                     .buttonStyle(.plain)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.secondary)
@@ -381,14 +393,15 @@ struct LoadingView: View {
 }
 
 struct ErrorView: View {
-    var message: String
+    var title: LocalizedStringKey = "Couldn’t load this page"
+    var message: String?
     var retry: () -> Void
 
     var body: some View {
         ContentUnavailableView {
-            Label("Couldn’t load this page", systemImage: "wifi.exclamationmark")
+            Label(title, systemImage: "wifi.exclamationmark")
         } description: {
-            Text(message)
+            if let message { Text(message) }
         } actions: {
             Button("Try Again", action: retry).buttonStyle(.glassProminent)
         }

@@ -14,9 +14,9 @@ struct Turntable: View {
     var body: some View {
         let p = app.player
         TurntableRepresentable(state: TurntableState(
-            trackID: p.current?.id,
+            trackID: p.queue.current?.id.uuidString,
             artworkURL: p.current?.artwork.url(size: 544),
-            nextArtworkURL: p.upNext.first?.artwork.url(size: 544),
+            nextArtworkURL: p.queue.next?.item.artwork.url(size: 544),
             order: p.index,
             isPlaying: p.isPlaying,
             isBuffering: p.isBuffering,

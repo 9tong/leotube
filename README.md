@@ -28,7 +28,8 @@ LeoTube is native from the ground up. Every screen is built in SwiftUI with Liqu
 - **Pages:** album and playlist pages tinted with the artwork's colours, and artist pages with a parallax banner.
 - **Player:** a floating Liquid Glass player bar, a queue pop-up, lyrics, related tracks, and a full-screen Now Playing view that plays your music on a turntable or a portable cassette player, where every album is a tape (View › Now Playing Style). Shuffle, repeat, radio and autoplay are included.
 - **Your account:** like songs, save albums and playlists, follow artists, and create or edit playlists.
-- **Mac integration:** media keys, Control Center Now Playing, Space to play/pause, keyboard shortcuts, and your queue is restored on relaunch.
+- **Mac integration:** media keys, Control Center Now Playing, Space to play/pause, keyboard shortcuts, VoiceOver, and your queue is restored on relaunch.
+- **Languages:** English and Simplified Chinese, following your Mac. Settings has the language and region of YouTube Music's own titles and recommendations.
 
 ## Install
 
@@ -54,7 +55,14 @@ scripts/make-dmg.sh           # → build/LeoTube-<version>.dmg
 
 `scripts/build-app.sh debug` makes a debug build. The version number comes from `CFBundleShortVersionString` in `Resources/Info.plist`.
 
-Every push to `main` builds the DMG on GitHub Actions, and you can download it from that run's artifacts. Pushing a `v*` tag publishes a GitHub Release with the DMG attached.
+```bash
+swift test                    # queue, page loading, parser and player tests; no network or account needed
+scripts/check-strings.sh      # every string has a translation
+```
+
+To add a language, copy `Resources/zh-Hans.lproj`, translate it, and add it to `CFBundleLocalizations` in `Resources/Info.plist`.
+
+Every push to `main` runs the tests and builds the DMG on GitHub Actions, and you can download it from that run's artifacts. Pushing a `v*` tag publishes a GitHub Release with the DMG attached.
 
 ### App icon
 
@@ -75,11 +83,16 @@ swift scripts/prepare-icon.swift Resources/AppIcon-source.png Resources/AppIcon.
 | Layer | What it does |
 |---|---|
 | `Sources/YTMusicKit` | Client and parsers for YouTube Music's internal API (InnerTube, the `WEB_REMIX` client). Every card or row becomes a `MediaItem` and every section a `Shelf`, so Home, Explore, artists, moods, library and search all share one set of views. |
-| `PlayerEngine` | A hidden `WKWebView` running the official YouTube Music web player, controlled through a small JavaScript bridge. YouTube handles stream signing, quality and Premium (no ads), and the native app owns the queue. |
-| `PlaybackController` | Queue, shuffle and repeat, radio continuation, autoplay, lyrics, likes and session restore. Now Playing and media keys go through `NowPlayingCenter`. |
+| `PlayerEngine` | A hidden `WKWebView` running the official YouTube Music web player, controlled through a small JavaScript bridge. YouTube handles stream signing, quality and Premium (no ads), and the native app owns the queue. It reloads the page if it crashes, and tells a network problem or a sign-in request from a song that can't be played. |
+| `PlayQueue` | The songs in order, and which one is on. Every place in the queue has its own identity, so the same song can be in it twice. |
+| `PlaybackController` | Plays the queue: shuffle and repeat, radio continuation, autoplay, lyrics, likes and session restore. Now Playing and media keys go through `NowPlayingCenter`. |
+| `PageStore`, `PageLoader` | Loaded pages, kept for 10 minutes or until the account, the language or the library changes, and loading more as you scroll. |
+| `LibraryModel` | Your playlists, and saving, subscribing and editing. |
 | `AuthManager` | You sign in on Google's own sign-in page. The cookies stay in macOS's WebKit storage on your Mac, which the player also uses, and API calls are signed with `SAPISIDHASH`. |
 
 ## Developer tools
+
+`LEOTUBE_DEBUG`, `LEOTUBE_EPHEMERAL` and `LEOTUBE_DEBUG_MUTE` work in every build. The other variables need a debug build (`scripts/build-app.sh debug`).
 
 | Tool | What it does |
 |---|---|
@@ -93,7 +106,7 @@ swift scripts/prepare-icon.swift Resources/AppIcon-source.png Resources/AppIcon.
 | `LEOTUBE_DEBUG_NOWPLAYING=<dir>` | Captures the Now Playing page at several window sizes without playing anything (`LEOTUBE_DEBUG_NOWPLAYING_PANEL=queue` or `=library` opens a panel, `LEOTUBE_DEBUG_NOWPLAYING_STYLE=cassette` or `=turntable` picks the player for this run). With `LEOTUBE_DEBUG_PLAY`, plays a song instead and captures the turntable starting, seeking, pausing, resuming and changing records, logging `[turntable]` lines with the arm and platter angles. |
 | `LEOTUBE_DEBUG_TURNTABLE=<dir>` | Captures the turntable at rest, putting the arm on the record, seeking, changing records and stopping, logging `[turntable]` lines with the arm's angle, its picture and the platter's turn. The turntable is told a song is playing; nothing plays. |
 | `LEOTUBE_DEBUG_CASSETTE=<dir>` | Captures the cassette player shut, opening, changing tapes and shutting again, with a key held down and the volume moved, logging `[cassette]` lines with the lid's angle and the tape's place. Nothing plays. |
-| `LEOTUBE_DEBUG_WAKETEST=1` | Loads a queue without playing it, then sends the "play" that WebKit gives the web page's media session when the Mac wakes, as if the Mac had just woken, and the same from the system's media controls. It logs `[wake]` lines: the song must stay paused (`playing=0 held=1`), and later the same commands must reach `resume()` again (`[wake] resume() reached`, which only logs). Nothing plays. |
+| `LEOTUBE_DEBUG_WAKETEST=1` | Loads a queue without playing it, then sends the "play" that WebKit gives the web page's media session when the Mac wakes, as if the Mac had just woken, and the same from the system's media controls. It logs `[wake]` lines: the song must stay paused (`playing=0 held=1`), and later the same commands must reach `resume()` again (`[wake] resume() reached`, which only logs). It then sends macOS's "will sleep" and "did wake" notices, as when a dark wake turns into a full wake: the page's play must be held at `dark-wake` and `full-wake` and get through after. Nothing plays. |
 | `LEOTUBE_DEBUG_HOLDTEST=1` | With `LEOTUBE_DEBUG_PLAY`, pauses the song and then has the hidden web page try to start playback by itself (playing the video, reloading the page, opening another video), as it did after the Mac woke from sleep. It logs `[hold]` lines: the song must stay paused through each step, then resume. |
 | `LEOTUBE_DEBUG_OPEN_QUEUE=1` | With `LEOTUBE_DEBUG_PLAY`, opens the queue pop-up. Add `LEOTUBE_DEBUG_SCROLLTEST=1` to time scrolling it while playing and then while paused, `LEOTUBE_DEBUG_QUEUE_AT=<index>` to start from a later song so a Played section shows, and `LEOTUBE_DEBUG_QUEUE_SHOT=<file.png>` to save a capture of the pop-up before the scroll test. The scroll test reports the top (Played and Now Playing) and bottom (Up Next) of the list separately. |
 | `LEOTUBE_DEBUG_SIDEBARTEST=1` | Hides and shows the sidebar eight times and logs the frames dropped during each slide. `LEOTUBE_DEBUG_SIDEBAR_PAGE` opens a page first (`explore`, `library`, `search` or a browse ID such as an album's), `LEOTUBE_DEBUG_TOUR_SIZE` sets the window size, and `LEOTUBE_DEBUG_SIDEBAR_SHOT=<file.png>` saves a capture. The window comes to the front during the test. Add `LEOTUBE_DEBUG_ACTIVATE=1` to capture it as the active window, which the sidebar's colors depend on; launch with `open -n --env …`, because macOS won't activate a copy started from a shell. |

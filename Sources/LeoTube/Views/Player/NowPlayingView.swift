@@ -8,7 +8,7 @@ struct NowPlayingView: View {
     @State private var tint: Color = Theme.accent
     /// Closed each time the page opens. Next to the turntable in wide windows,
     /// over it in narrow ones.
-    @State private var panel: Panel? = ProcessInfo.processInfo.environment["LEOTUBE_DEBUG_NOWPLAYING_PANEL"].flatMap { Panel(rawValue: $0.replacingOccurrences(of: "-open", with: "")) }
+    @State private var panel: Panel? = initialPanel
 
     /// The style the page opened with (nil = not open yet). A cassette player
     /// picked after that gets its tape put in.
@@ -18,6 +18,13 @@ struct NowPlayingView: View {
     private enum Panel: String {
         case queue, library
     }
+
+    #if LEOTUBE_TOOLS
+    private static let initialPanel = ProcessInfo.processInfo.environment["LEOTUBE_DEBUG_NOWPLAYING_PANEL"]
+        .flatMap { Panel(rawValue: $0.replacingOccurrences(of: "-open", with: "")) }
+    #else
+    private static let initialPanel: Panel? = nil
+    #endif
 
     private static let panelShape = RoundedRectangle(cornerRadius: 28, style: .continuous)
     private static let wideWidth: CGFloat = 820
@@ -104,14 +111,14 @@ struct NowPlayingView: View {
             if let item = p.current {
                 title(item)
                     .frame(width: textWidth)
-                    .id(item.id)
+                    .id(p.queue.current?.id)
                     .transition(.blurReplace)
             }
             PlaybackProgress(height: 5).frame(width: min(textWidth + 40, width))
             TransportControls(scale: compact ? 1.15 : 1.35)
             if !compact { VolumeControl(width: 160) }
         }
-        .animation(.smooth(duration: 0.5), value: p.current?.id)
+        .animation(.smooth(duration: 0.5), value: p.queue.current?.id)
         .padding(.top, 44)
     }
 
@@ -132,6 +139,7 @@ struct NowPlayingView: View {
                 Image(systemName: "ellipsis").font(.system(size: 17, weight: .bold)).frame(width: 30, height: 30)
             }
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+            .accessibilityLabel("More")
         }
     }
 
@@ -160,8 +168,8 @@ struct NowPlayingView: View {
                     GlassIconButton(systemName: "chevron.down", size: 40, help: "Close (Esc)") { close() }
                     Spacer()
                     styleMenu
-                    panelButton(.library, "square.stack.fill", "Library and Playlists")
-                    panelButton(.queue, "list.bullet", "Up Next")
+                    panelButton(.library, "square.stack.fill", show: "Library and Playlists", hide: "Hide Library and Playlists")
+                    panelButton(.queue, "list.bullet", show: "Up Next", hide: "Hide Up Next")
                 }
             }
             Spacer()
@@ -169,9 +177,9 @@ struct NowPlayingView: View {
         .padding(20)
     }
 
-    private func panelButton(_ which: Panel, _ symbol: String, _ name: String) -> some View {
+    private func panelButton(_ which: Panel, _ symbol: String, show: LocalizedStringKey, hide: LocalizedStringKey) -> some View {
         GlassIconButton(systemName: symbol, size: 40, tint: panel == which ? Theme.accent.opacity(0.7) : nil,
-                        help: panel == which ? "Hide \(name)" : name) { toggle(which) }
+                        help: panel == which ? hide : show) { toggle(which) }
     }
 
     private var styleMenu: some View {
@@ -192,6 +200,7 @@ struct NowPlayingView: View {
         .fixedSize()
         .glassEffect(.regular.interactive(), in: Circle())
         .help("Now Playing Style")
+        .accessibilityLabel("Now Playing Style")
     }
 
     private static let styleTransition = AnyTransition.scale(scale: 0.94).combined(with: .opacity)

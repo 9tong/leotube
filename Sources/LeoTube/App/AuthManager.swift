@@ -10,7 +10,6 @@ import YTMusicKit
 @Observable
 final class AuthManager {
     private(set) var isSignedIn = false
-    private(set) var hasChecked = false
     var account: AccountInfo?
 
     let dataStore = AuthManager.sharedDataStore
@@ -39,11 +38,15 @@ final class AuthManager {
         await dataStore.httpCookieStore.allCookies()
     }
 
+    /// Whether these cookies are those of someone signed in to YouTube.
+    static func isSession(_ cookies: [HTTPCookie]) -> Bool {
+        cookies.contains { ($0.name == "SAPISID" || $0.name == "__Secure-3PAPISID") && $0.domain.hasSuffix("youtube.com") }
+    }
+
     @discardableResult
     func refresh() async -> Bool {
         let all = await cookies()
-        isSignedIn = all.contains { ($0.name == "SAPISID" || $0.name == "__Secure-3PAPISID") && $0.domain.hasSuffix("youtube.com") }
-        hasChecked = true
+        isSignedIn = Self.isSession(all)
         if !isSignedIn { account = nil }
         return isSignedIn
     }

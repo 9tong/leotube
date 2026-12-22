@@ -2,6 +2,11 @@ import SwiftUI
 
 /// A slim capsule slider that grows and reveals a knob on hover.
 struct ScrubBar: View {
+    /// What it sets, and what it's set to, for VoiceOver.
+    var label: LocalizedStringKey
+    var valueText: String
+    /// How far one VoiceOver step goes.
+    var step: Double = 0.1
     var value: Double              // 0...1
     var height: CGFloat = 4
     var fill: AnyShapeStyle = AnyShapeStyle(Color.primary)
@@ -47,6 +52,16 @@ struct ScrubBar: View {
             .onHover { h in withAnimation(.easeOut(duration: 0.15)) { hovering = h } }
         }
         .frame(height: 16)
+        .accessibilityElement()
+        .accessibilityLabel(label)
+        .accessibilityValue(valueText)
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: onCommit(min(value + step, 1))
+            case .decrement: onCommit(max(value - step, 0))
+            @unknown default: break
+            }
+        }
     }
 }
 
@@ -67,14 +82,15 @@ struct PlaybackProgress: View {
                     .font(labelFont)
                     .foregroundStyle(.secondary)
                     .frame(width: 40, alignment: .trailing)
-                ScrubBar(value: p.isAd ? 0 : t / d, height: height,
+                ScrubBar(label: "Position in song", valueText: p.isAd ? String(localized: "Ad") : String(localized: "\(formatTime(t)) of \(formatTime(p.duration))"),
+                         step: 10 / max(d, 10), value: p.isAd ? 0 : t / d, height: height,
                          onScrub: { scrubTime = $0 * d },
                          onCommit: { v in
                              p.seek(to: v * d)
                              scrubTime = nil
                          })
                     .disabled(p.current == nil || p.isAd)
-                Text(p.isAd ? "Ad" : formatTime(p.duration))
+                Text(p.isAd ? String(localized: "Ad") : formatTime(p.duration))
                     .font(labelFont)
                     .foregroundStyle(.secondary)
                     .frame(width: 40, alignment: .leading)
@@ -100,8 +116,9 @@ struct VolumeControl: View {
                     .contentTransition(.symbolEffect(.replace))
             }
             .buttonStyle(.plain)
-            .help("Mute")
-            ScrubBar(value: p.volume, onScrub: { p.volume = $0 }, onCommit: { p.volume = $0 })
+            .help(p.volume > 0 ? "Mute" : "Unmute")
+            .accessibilityLabel(p.volume > 0 ? "Mute" : "Unmute")
+            ScrubBar(label: "Volume", valueText: p.volume.formatted(.percent.precision(.fractionLength(0))), value: p.volume, onScrub: { p.volume = $0 }, onCommit: { p.volume = $0 })
                 .frame(width: width)
         }
     }
@@ -151,15 +168,16 @@ struct TransportControls: View {
             .buttonStyle(PressScaleStyle())
             .disabled(p.current == nil)
             .help(p.isPlaying ? "Pause" : "Play")
+            .accessibilityLabel(p.isPlaying ? "Pause" : "Play")
             button("forward.fill", size: 17, help: "Next") { p.next() }
             if showModes {
-                toggle(p.repeatMode.symbol, active: p.repeatMode != .off, help: "Repeat") { p.repeatMode = p.repeatMode.next }
+                toggle(p.repeatMode.symbol, active: p.repeatMode != .off, help: "Repeat: \(p.repeatMode.title)") { p.repeatMode = p.repeatMode.next }
             }
         }
         .disabled(p.current == nil)
     }
 
-    private func button(_ name: String, size: CGFloat, help: String, action: @escaping () -> Void) -> some View {
+    private func button(_ name: String, size: CGFloat, help: LocalizedStringKey, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: name)
                 .font(.system(size: size * scale, weight: .semibold))
@@ -168,9 +186,10 @@ struct TransportControls: View {
         }
         .buttonStyle(PressScaleStyle())
         .help(help)
+        .accessibilityLabel(help)
     }
 
-    private func toggle(_ name: String, active: Bool, help: String, action: @escaping () -> Void) -> some View {
+    private func toggle(_ name: String, active: Bool, help: LocalizedStringKey, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 2) {
                 Image(systemName: name)
@@ -183,6 +202,8 @@ struct TransportControls: View {
         }
         .buttonStyle(PressScaleStyle())
         .help(help)
+        .accessibilityLabel(help)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 }
 

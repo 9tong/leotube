@@ -8,6 +8,9 @@ struct LoginSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var loading = true
     @State private var finishing = false
+    @State private var error: String?
+    /// Changed to start over after an error.
+    @State private var attempt = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -27,10 +30,21 @@ struct LoginSheet: View {
             }
             .padding(14)
             Divider()
-            SignInWebView(dataStore: app.auth.dataStore, loading: $loading) {
+            SignInWebView(dataStore: app.auth.dataStore, loading: $loading, error: $error) {
                 guard !finishing else { return }
                 finishing = true
                 Task { await app.didSignIn() }
+            }
+            .id(attempt)
+            .overlay {
+                if let error {
+                    ErrorView(message: error) {
+                        self.error = nil
+                        attempt += 1
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(nsColor: .windowBackgroundColor))
+                }
             }
         }
         .frame(width: 520, height: 700)
@@ -40,6 +54,7 @@ struct LoginSheet: View {
 private struct SignInWebView: NSViewRepresentable {
     let dataStore: WKWebsiteDataStore
     @Binding var loading: Bool
+    @Binding var error: String?
     var onSignedIn: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -50,6 +65,7 @@ private struct SignInWebView: NSViewRepresentable {
         let web = WKWebView(frame: .zero, configuration: cfg)
         web.customUserAgent = YTMusicClient.userAgent
         web.navigationDelegate = context.coordinator
+        web.uiDelegate = context.coordinator
         web.load(URLRequest(url: AuthManager.signInURL))
         context.coordinator.startObserving(dataStore.httpCookieStore)
         return web
@@ -57,7 +73,7 @@ private struct SignInWebView: NSViewRepresentable {
 
     func updateNSView(_ nsView: WKWebView, context: Context) {}
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKHTTPCookieStoreObserver {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKHTTPCookieStoreObserver {
         let parent: SignInWebView
         private var done = false
         private weak var store: WKHTTPCookieStore?
@@ -87,19 +103,32 @@ private struct SignInWebView: NSViewRepresentable {
 
         func cookiesDidChange(in cookieStore: WKHTTPCookieStore) { check(cookieStore) }
 
-        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-            NSLog("[login] failed %@", error.localizedDescription)
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(error) }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failed(error) }
+
+        private func failed(_ error: Error) {
+            let e = error as NSError
+            // Replaced by another page, which is still loading.
+            if e.domain == NSURLErrorDomain && e.code == NSURLErrorCancelled || e.domain == "WebKitErrorDomain" && e.code == 102 { return }
+            parent.loading = false
+            if !done { parent.error = error.localizedDescription }
         }
 
-        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-            NSLog("[login] failed provisional %@", error.localizedDescription)
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { webView.reload() }
+
+        /// Links that open a new window ("Learn more", some two-step sign-ins)
+        /// open here: there is no other window for them.
+        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                     for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+            webView.load(action.request)
+            return nil
         }
 
         private func check(_ store: WKHTTPCookieStore) {
             store.getAllCookies { [weak self] cookies in
                 guard let self, !self.done else { return }
-                let ok = cookies.contains { ($0.name == "SAPISID" || $0.name == "__Secure-3PAPISID") && $0.domain.hasSuffix("youtube.com") }
-                if ok {
+                if AuthManager.isSession(cookies) {
                     self.done = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { self.parent.onSignedIn() }
                 }
@@ -125,8 +154,13 @@ struct NewPlaylistSheet: View {
                     .background(Theme.accentGradient, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 VStack(alignment: .leading, spacing: 2) {
                     Text("New Playlist").font(.system(size: 18, weight: .bold))
-                    if !app.pendingPlaylistItems.isEmpty {
-                        Text("Starting with \(app.pendingPlaylistItems.count == 1 ? "“\(app.pendingPlaylistItems[0].title)”" : "\(app.pendingPlaylistItems.count) items")")
+                    if let first = app.pendingPlaylist.items.first {
+                        let count = app.pendingPlaylist.items.count
+                        Group {
+                            if app.pendingPlaylist.continuation != nil { Text("Starting with all the songs in this list") }
+                            else if count == 1 { Text("Starting with “\(first.title)”") }
+                            else { Text("Starting with \(count) songs") }
+                        }
                             .font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
@@ -144,7 +178,7 @@ struct NewPlaylistSheet: View {
             .scrollDisabled(true)
             HStack {
                 Spacer()
-                Button("Cancel") { app.pendingPlaylistItems = []; dismiss() }
+                Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Button("Create") {
                     app.createPlaylist(title: title, description: description, privacy: privacy)

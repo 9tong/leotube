@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import WebKit
 
 @main
 struct LeoTubeApp: App {
@@ -34,15 +35,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
-        // Space toggles playback unless a text field is focused.
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard event.keyCode == 49,
-                  event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock).isEmpty,
-                  !(event.window?.firstResponder is NSText),
-                  let app = self?.app else { return event }
-            MainActor.assumeIsolated { app.player.togglePlayPause() }
-            return nil
+            MainActor.assumeIsolated { self?.handle(event) == true } ? nil : event
         }
+    }
+
+    /// True if the key press was used here.
+    @MainActor private func handle(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        // ⌘ and an arrow moves the cursor in text; the menu would take it to
+        // change songs or the volume.
+        if modifiers == .command, (123...126).contains(event.keyCode), let text = event.window?.firstResponder as? NSText {
+            text.keyDown(with: event)
+            return true
+        }
+        guard event.keyCode == 49, modifiers.isEmpty, let app, Self.spaceControlsPlayback(in: event.window, mainWindow: app.mainWindow) else {
+            return false
+        }
+        if !event.isARepeat { app.player.togglePlayPause() }
+        return true
+    }
+
+    /// Space plays and pauses in the main window and its pop-ups, except where
+    /// it types, scrolls a web page (signing in), or presses a button chosen
+    /// with the keyboard.
+    @MainActor static func spaceControlsPlayback(in window: NSWindow?, mainWindow: NSWindow?) -> Bool {
+        guard let window, let mainWindow, window === mainWindow || window.parent === mainWindow,
+              !window.isSheet, mainWindow.attachedSheet == nil else { return false }
+        guard let responder = window.firstResponder, responder !== window else { return true }
+        if responder is NSText { return false }
+        var view = responder as? NSView
+        while let v = view {
+            if v is WKWebView { return false }
+            view = v.superview
+        }
+        return !NSApp.isFullKeyboardAccessEnabled || responder is NSTableView
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -79,7 +106,7 @@ struct PlaybackCommands: Commands {
             Divider()
             Toggle("Shuffle", isOn: Binding(get: { app.player.shuffle }, set: { _ in app.player.toggleShuffle() }))
                 .keyboardShortcut("s", modifiers: [.command, .option])
-            Button("Repeat: \(app.player.repeatMode.rawValue.capitalized)") { app.player.repeatMode = app.player.repeatMode.next }
+            Button("Repeat: \(app.player.repeatMode.title)") { app.player.repeatMode = app.player.repeatMode.next }
                 .keyboardShortcut("r", modifiers: [.command, .option])
             Divider()
             Button("Like Current Song") { if let c = app.player.current { app.player.toggleLike(c) } }
@@ -90,6 +117,7 @@ struct PlaybackCommands: Commands {
             Button("Explore") { app.selection = .explore }.keyboardShortcut("2")
             Button("Library") { app.selection = .library }.keyboardShortcut("3")
             Button("Search") { app.selection = .search }.keyboardShortcut("f")
+            Button("Refresh") { app.refresh() }.keyboardShortcut("r")
             Divider()
             Button("Show Queue") { app.showQueuePopover.toggle() }.keyboardShortcut("u", modifiers: [.command, .option])
             Button("Show Lyrics") { app.toggleInspector(.lyrics) }.keyboardShortcut("l", modifiers: [.command, .option])

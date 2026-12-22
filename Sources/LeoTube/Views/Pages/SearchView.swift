@@ -23,7 +23,8 @@ struct BrowseAllView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 30) {
-                PageTitle(title: "Search", subtitle: "Find songs, albums, artists and podcasts — or browse by mood.")
+                PageTitle(title: String(localized: "Search"),
+                          subtitle: String(localized: "Find songs, albums, artists and podcasts — or browse by mood."))
                 if let page = loader.page {
                     ForEach(page.shelves) { shelf in
                         VStack(alignment: .leading, spacing: 12) {
@@ -37,7 +38,7 @@ struct BrowseAllView: View {
                         .padding(.horizontal, Theme.pagePadding)
                     }
                 } else if let err = loader.error {
-                    ErrorView(message: err) { Task { await loader.load(app, target: target, force: true) } }
+                    ErrorView(message: err) { Task { await loader.load(app.pages, target: target) } }
                 } else {
                     LoadingView()
                 }
@@ -46,7 +47,7 @@ struct BrowseAllView: View {
             .padding(.bottom, 40)
         }
         .background(alignment: .top) { PageGlow(color: Color(red: 0.9, green: 0.35, blue: 0.6)) }
-        .task(id: app.sessionID) { await loader.load(app, target: target) }
+        .task(id: app.pages.key(target)) { await loader.load(app.pages, target: target) }
     }
 }
 
@@ -94,7 +95,8 @@ struct SearchResultsView: View {
     @State private var filter: Chip?
     @State private var filtered: SearchResults?
     @State private var error: String?
-    @State private var loadingMore = false
+    @State private var filterError: String?
+    @State private var moreFailed = false
     @State private var width: CGFloat = 1000
 
     var body: some View {
@@ -114,6 +116,8 @@ struct SearchResultsView: View {
                     ErrorView(message: error) { Task { await load() } }
                 } else if filter == nil {
                     if let all { allResults(all) } else { LoadingView() }
+                } else if let filterError {
+                    ErrorView(message: filterError) { Task { await loadFilter() } }
                 } else {
                     if let filtered { filteredResults(filtered) } else { LoadingView() }
                 }
@@ -123,21 +127,25 @@ struct SearchResultsView: View {
         }
         .readWidth($width, breakpoints: [760])
         .background(alignment: .top) { PageGlow(color: Color(red: 0.9, green: 0.35, blue: 0.6)) }
-        .task { await load() }
+        .task(id: app.pages.session) { await load() }
+        .task(id: filter?.title) { await loadFilter() }
     }
 
     private func load() async {
         error = nil
-        do { all = try await app.client.search(query) }
-        catch { self.error = error.localizedDescription }
+        do {
+            all = try await app.client.search(query)
+        } catch {
+            if !Task.isCancelled { self.error = error.localizedDescription }
+        }
     }
 
     private func filterBar(_ chips: [Chip]) -> some View {
         ScrollView(.horizontal) {
             HStack(spacing: 8) {
-                chipButton("All", selected: filter == nil) { filter = nil }
+                chipButton(String(localized: "All"), selected: filter == nil) { filter = nil }
                 ForEach(chips) { chip in
-                    chipButton(chip.title, selected: filter?.title == chip.title) { select(chip) }
+                    chipButton(chip.title, selected: filter?.title == chip.title) { filter = chip }
                 }
             }
             .padding(.vertical, 4)
@@ -158,13 +166,16 @@ struct SearchResultsView: View {
         .glassEffect(selected ? .regular.tint(Theme.accent).interactive() : .regular.interactive(), in: Capsule())
     }
 
-    private func select(_ chip: Chip) {
-        filter = chip
+    private func loadFilter() async {
         filtered = nil
-        guard case .search(let q, let params)? = chip.endpoint else { return }
-        Task {
-            let r = try? await app.client.search(q, params: params)
+        filterError = nil
+        moreFailed = false
+        guard let chip = filter, case .search(let q, let params)? = chip.endpoint else { return }
+        do {
+            let r = try await app.client.search(q, params: params)
             if filter?.title == chip.title { filtered = r }
+        } catch {
+            if !Task.isCancelled, filter?.title == chip.title { filterError = error.localizedDescription }
         }
     }
 
@@ -210,14 +221,14 @@ struct SearchResultsView: View {
 
     private func groups(_ items: [MediaItem]) -> [Shelf] {
         let order: [(String, (MediaItem) -> Bool)] = [
-            ("Artists", { $0.kind == .artist }),
-            ("Albums", { $0.kind == .album || $0.kind == .single }),
-            ("Songs", { $0.kind == .song }),
-            ("Videos", { $0.kind == .video }),
-            ("Playlists", { $0.kind == .playlist }),
-            ("Podcasts", { $0.kind == .podcast }),
-            ("Episodes", { $0.kind == .episode }),
-            ("Profiles", { $0.kind == .profile }),
+            (String(localized: "Artists"), { $0.kind == .artist }),
+            (String(localized: "Albums"), { $0.kind == .album || $0.kind == .single }),
+            (String(localized: "Songs"), { $0.kind == .song }),
+            (String(localized: "Videos"), { $0.kind == .video }),
+            (String(localized: "Playlists"), { $0.kind == .playlist }),
+            (String(localized: "Podcasts"), { $0.kind == .podcast }),
+            (String(localized: "Episodes"), { $0.kind == .episode }),
+            (String(localized: "Profiles"), { $0.kind == .profile }),
         ]
         let unique = items.uniqued()
         return order.compactMap { title, match in
@@ -240,25 +251,33 @@ struct SearchResultsView: View {
         } else {
             GridShelf(shelf: Shelf(id: "filtered", title: "", style: .grid, items: items))
         }
-        if r.continuation != nil {
-            ProgressView().frame(maxWidth: .infinity).padding()
-                .task(id: items.count) { await loadMoreFiltered() }
+        if let token = r.continuation {
+            Group {
+                if moreFailed {
+                    RetryRow { Task { await loadMoreFiltered(token) } }
+                } else {
+                    ProgressView().task(id: token) { await loadMoreFiltered(token) }
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding()
         }
     }
 
-    private func loadMoreFiltered() async {
-        guard let token = filtered?.continuation, !loadingMore, var current = filtered else { return }
-        loadingMore = true
-        defer { loadingMore = false }
-        guard let more = try? await app.client.searchContinuation(token) else {
-            filtered?.continuation = nil
-            return
+    private func loadMoreFiltered(_ token: String) async {
+        moreFailed = false
+        do {
+            let more = try await app.client.searchContinuation(token)
+            // Another filter, or already added.
+            guard var current = filtered, current.continuation == token else { return }
+            if current.shelves.isEmpty { current.shelves = [Shelf(id: "f", title: "", style: .list, items: [])] }
+            let existing = Set(current.shelves.flatMap(\.items).map(\.id))
+            current.shelves[current.shelves.count - 1].items += more.items.uniqued().filter { !existing.contains($0.id) }
+            current.continuation = more.continuation == token ? nil : more.continuation
+            filtered = current
+        } catch {
+            if !Task.isCancelled, filtered?.continuation == token { moreFailed = true }
         }
-        if current.shelves.isEmpty { current.shelves = [Shelf(id: "f", title: "", style: .list, items: [])] }
-        let existing = Set(current.shelves[0].items.map(\.id))
-        current.shelves[0].items += more.items.filter { !existing.contains($0.id) }
-        current.continuation = more.continuation
-        filtered = current
     }
 }
 
@@ -294,15 +313,7 @@ struct TopResultCard: View {
 
             if item.kind.isPlayable || item.kind.isCollection || item.kind == .artist {
                 PlayCircleButton(size: 52) {
-                    if item.kind == .artist, let b = item.browse {
-                        Task {
-                            if let page = try? await app.page(b), let s = page.header?.shuffle ?? page.header?.radio {
-                                app.player.play(target: s, source: item.title)
-                            }
-                        }
-                    } else {
-                        app.play(item)
-                    }
+                    if item.kind == .artist, let b = item.browse { app.playPage(b, title: item.title) } else { app.play(item) }
                 }
                 .padding(20)
                 .opacity(hovering ? 1 : 0)
@@ -314,18 +325,13 @@ struct TopResultCard: View {
         .onHover { h in withAnimation(.spring(duration: 0.3)) { hovering = h } }
         .onTapGesture { app.open(item) }
         .contextMenu { ItemMenu(item: item) }
+        .actsAsButton { app.open(item) }
     }
 
     private var detail: String {
         var parts = item.subtitle.components(separatedBy: " • ")
-        if parts.first == item.kindLabel { parts.removeFirst() }
+        // The label next to it says that already.
+        if let first = parts.first, first == item.extra || first == item.kindLabel { parts.removeFirst() }
         return parts.joined(separator: " • ")
-    }
-}
-
-extension Array where Element == MediaItem {
-    func uniqued() -> [MediaItem] {
-        var seen = Set<String>()
-        return filter { seen.insert($0.id).inserted }
     }
 }

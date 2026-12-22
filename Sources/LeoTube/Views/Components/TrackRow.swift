@@ -77,6 +77,7 @@ struct TrackRow: View {
             .buttonStyle(.plain)
             .menuIndicator(.hidden)
             .fixedSize()
+            .accessibilityLabel("More")
             .opacity(hovering ? 1 : 0)
         }
         .padding(.horizontal, 12)
@@ -92,6 +93,7 @@ struct TrackRow: View {
         .onTapGesture(count: 2) { play() }
         .onTapGesture(count: 1) { if !isTrack { app.open(item) } }
         .contextMenu { ItemMenu(item: item, removeFromPlaylist: onRemove) }
+        .actsAsButton { if isTrack { play() } else { app.open(item) } }
     }
 
     @ViewBuilder private var leading: some View {
@@ -107,6 +109,7 @@ struct TrackRow: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(isCurrent && app.player.isPlaying ? "Pause" : "Play")
         } else if let number {
             Text("\(number)")
                 .font(.system(size: 13).monospacedDigit())

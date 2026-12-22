@@ -9,26 +9,30 @@ struct LibraryPanel: View {
     @State private var opened: MediaItem?
 
     private enum Tab: String, CaseIterable, Identifiable {
-        case playlists = "Playlists", albums = "Albums", songs = "Songs"
+        case playlists, albums, songs
         var id: String { rawValue }
-        var browse: BrowseTarget? {
+        var title: String {
             switch self {
-            case .playlists: return nil // the sidebar's list, already loaded
-            case .albums: return BrowseTarget(browseId: LibraryTab.albums.browseId)
-            case .songs: return BrowseTarget(browseId: LibraryTab.songs.browseId)
+            case .playlists: return LibraryTab.playlists.title
+            case .albums: return LibraryTab.albums.title
+            case .songs: return LibraryTab.songs.title
             }
         }
     }
 
-    /// Development aid: shows the panel signed out, for layout captures.
+    #if LEOTUBE_TOOLS
+    /// Shows the panel signed out, for layout captures.
     private static let debugPanel = ProcessInfo.processInfo.environment["LEOTUBE_DEBUG_NOWPLAYING_PANEL"]
+    #else
+    private static let debugPanel: String? = nil
+    #endif
 
-    private static let likedMusic = MediaItem(id: "VLLM", kind: .playlist, title: "Liked Music", subtitle: "Auto playlist",
+    private static let likedMusic = MediaItem(id: "VLLM", kind: .playlist, title: String(localized: "Liked Music"), subtitle: String(localized: "Auto playlist"),
                                               browse: BrowseTarget(browseId: "VLLM"))
 
     var body: some View {
         if !app.auth.isSignedIn, Self.debugPanel == nil {
-            SignInPrompt(message: "Sign in to play your playlists, albums and songs from here.")
+            SignInPrompt(message: String(localized: "Sign in to play your playlists, albums and songs from here."))
                 .padding(16)
         } else {
             ZStack {
@@ -40,14 +44,14 @@ struct LibraryPanel: View {
                     root.transition(.move(edge: .leading).combined(with: .opacity))
                 }
             }
-            .onAppear { if Self.debugPanel == "library-open" { opened = app.libraryPlaylists.first } }
+            .onAppear { if Self.debugPanel == "library-open" { opened = app.library.playlists.first } }
         }
     }
 
     private var root: some View {
         VStack(spacing: 0) {
             Picker("", selection: $tab) {
-                ForEach(Tab.allCases) { Text($0.rawValue).tag($0) }
+                ForEach(Tab.allCases) { Text($0.title).tag($0) }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
@@ -58,20 +62,20 @@ struct LibraryPanel: View {
             case .playlists:
                 list {
                     collectionRow(Self.likedMusic)
-                    ForEach(app.libraryPlaylists.filter { $0.browse?.browseId != "VLLM" }) { collectionRow($0) }
+                    ForEach(app.library.playlists.filter { $0.browse?.browseId != "VLLM" }) { collectionRow($0) }
                 }
-                .task { if app.libraryPlaylists.isEmpty { await app.refreshLibraryPlaylists() } }
+                .task { if app.library.playlists.isEmpty { await app.library.refreshPlaylists() } }
             case .albums:
-                LibraryPage(target: tab.browse!, empty: "No saved albums") { page, loader in
+                LibraryPage(target: BrowseTarget(browseId: LibraryTab.albums.browseId), empty: "No saved albums") { page, loader in
                     list {
                         ForEach(page.shelves.flatMap(\.items).filter { $0.browse != nil }) { collectionRow($0) }
-                        LoadMore(page: page, loader: loader)
+                        ForEach(page.shelves) { LoadMoreRow(loader: loader, shelfID: $0.id).controlSize(.small) }
                     }
                 }
                 .id(tab)
             case .songs:
-                LibraryPage(target: tab.browse!, empty: "No saved songs") { page, loader in
-                    TrackPicker(page: page, loader: loader, source: "Library songs", play: page.header?.play, shuffle: page.header?.shuffle)
+                LibraryPage(target: BrowseTarget(browseId: LibraryTab.songs.browseId), empty: "No saved songs") { page, loader in
+                    TrackPicker(page: page, loader: loader, source: String(localized: "Library songs"), shuffle: page.header?.shuffle)
                 }
                 .id(tab)
             }
@@ -175,6 +179,7 @@ private struct CollectionTracks: View {
                 }
                 .buttonStyle(.plain)
                 .help("Back to Library")
+                .accessibilityLabel("Back to Library")
                 Text(item.title).font(.system(size: 15, weight: .bold)).lineLimit(1)
                 Spacer(minLength: 0)
             }
@@ -182,7 +187,7 @@ private struct CollectionTracks: View {
             .padding(.top, 12)
             .padding(.bottom, 4)
             LibraryPage(target: target, empty: "This collection is empty") { page, loader in
-                TrackPicker(page: page, loader: loader, source: item.title, play: page.header?.play ?? item.play, shuffle: page.header?.shuffle)
+                TrackPicker(page: page, loader: loader, source: item.title, shuffle: page.header?.shuffle)
             }
         }
     }
@@ -194,7 +199,6 @@ private struct TrackPicker: View {
     let page: BrowsePage
     let loader: PageLoader
     let source: String
-    var play: WatchTarget?
     var shuffle: WatchTarget?
 
     private var shelf: Shelf? { page.shelves.first { $0.style == .list } }
@@ -204,18 +208,18 @@ private struct TrackPicker: View {
         ScrollView {
             LazyVStack(spacing: 2) {
                 HStack(spacing: 10) {
-                    capsule("Play", "play.fill") { app.player.play(items: tracks, source: source) }
+                    capsule("Play", "play.fill") { app.player.play(items: tracks, source: source, continuation: shelf?.continuation) }
                     capsule("Shuffle", "shuffle") {
                         // Part of the list is still on the server: let it shuffle all of it.
                         if shelf?.continuation != nil, let shuffle { app.player.play(target: shuffle, source: source) }
-                        else { app.player.shufflePlay(items: tracks, source: source) }
+                        else { app.player.shufflePlay(items: tracks, source: source, continuation: shelf?.continuation) }
                     }
                 }
                 .padding(.horizontal, 6)
                 .padding(.vertical, 8)
                 .disabled(tracks.isEmpty)
                 ForEach(Array(tracks.enumerated()), id: \.element.id) { i, track in
-                    Button { app.player.play(items: tracks, startAt: i, source: source) } label: {
+                    Button { app.player.play(items: tracks, startAt: i, source: source, continuation: shelf?.continuation) } label: {
                         QueueRow(item: track, isCurrent: track.videoId != nil && track.videoId == app.player.current?.videoId)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
@@ -226,14 +230,14 @@ private struct TrackPicker: View {
                     .hoverHighlight(cornerRadius: 10)
                     .contextMenu { ItemMenu(item: track) }
                 }
-                LoadMore(page: page, loader: loader)
+                if let shelf { LoadMoreRow(loader: loader, shelfID: shelf.id).controlSize(.small) }
             }
             .padding(.horizontal, 10)
             .padding(.bottom, 14)
         }
     }
 
-    private func capsule(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
+    private func capsule(_ title: LocalizedStringKey, _ symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label(title, systemImage: symbol)
                 .font(.system(size: 13, weight: .semibold))
@@ -246,31 +250,18 @@ private struct TrackPicker: View {
     }
 }
 
-private struct LoadMore: View {
-    @Environment(AppModel.self) private var app
-    let page: BrowsePage
-    let loader: PageLoader
-
-    var body: some View {
-        if let shelf = page.shelves.first(where: { $0.continuation != nil }) {
-            ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding()
-                .task(id: shelf.items.count) { await loader.loadMoreItems(app, shelfID: shelf.id) }
-        }
-    }
-}
-
 /// Loads a library page and shows its progress, error and empty states.
 private struct LibraryPage<Content: View>: View {
     @Environment(AppModel.self) private var app
     let target: BrowseTarget
-    let empty: String
+    let empty: LocalizedStringKey
     @ViewBuilder var content: (BrowsePage, PageLoader) -> Content
     @State private var loader = PageLoader()
 
     var body: some View {
         Group {
             if let err = loader.error {
-                ErrorView(message: err) { Task { await loader.load(app, target: target, force: true) } }
+                ErrorView(message: err) { Task { await loader.load(app.pages, target: target) } }
             } else if let page = loader.page {
                 if page.shelves.allSatisfy(\.items.isEmpty) {
                     ContentUnavailableView(empty, systemImage: "music.note")
@@ -282,8 +273,8 @@ private struct LibraryPage<Content: View>: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: TaskKey(target: target, session: app.sessionID, revision: app.libraryRevision)) {
-            await loader.loadFresh(app, target: target)
+        .task(id: app.pages.key(target)) {
+            await loader.load(app.pages, target: target, maxAge: 30)
         }
     }
 }

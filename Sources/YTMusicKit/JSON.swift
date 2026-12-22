@@ -61,16 +61,25 @@ public struct JSON: @unchecked Sendable {
     }
     public var keys: [String] { (raw as? [String: Any]).map { Array($0.keys) } ?? [] }
 
-    /// The first key of a single-key wrapper object, e.g. `{"musicShelfRenderer": {...}}`.
-    public var firstKey: String? { (raw as? [String: Any])?.keys.first }
+    /// The key of a single-key wrapper object, e.g. `{"musicShelfRenderer": {...}}`.
+    /// If there are others beside it (tracking data), the renderer's wins.
+    public var firstKey: String? {
+        guard let d = raw as? [String: Any] else { return nil }
+        if d.count == 1 { return d.keys.first }
+        let keys = d.keys.sorted()
+        return keys.first { $0.hasSuffix("Renderer") } ?? keys.first
+    }
     public var firstValue: JSON { firstKey.map { self[$0] } ?? .null }
 
-    /// Depth-first search for the first value stored under `key`.
+    /// Depth-first search for the first value stored under `key`. Swift's
+    /// dictionaries have a different order on every launch, so keys are
+    /// visited in alphabetical order to always find the same one.
     public func first(_ key: String, maxDepth: Int = 40) -> JSON {
         if maxDepth <= 0 { return .null }
         if let d = raw as? [String: Any] {
             if let v = d[key] { return JSON(v) }
-            for (_, v) in d {
+            for k in d.keys.sorted() {
+                guard let v = d[k], v is [String: Any] || v is [Any] else { continue }
                 let r = JSON(v).first(key, maxDepth: maxDepth - 1)
                 if r.exists { return r }
             }
@@ -93,7 +102,8 @@ public struct JSON: @unchecked Sendable {
     private func collect(_ key: String, into out: inout [JSON], depth: Int) {
         if depth <= 0 { return }
         if let d = raw as? [String: Any] {
-            for (k, v) in d {
+            for k in d.keys.sorted() {
+                guard let v = d[k] else { continue }
                 if k == key { out.append(JSON(v)) }
                 JSON(v).collect(key, into: &out, depth: depth - 1)
             }

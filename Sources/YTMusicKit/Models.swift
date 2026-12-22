@@ -129,18 +129,25 @@ public struct MediaItem: Identifiable, Hashable, Sendable, Codable {
     public var likeStatus: LikeStatus?
     public var setVideoId: String?
     public var color: UInt32?
+    /// A detail some renderers carry: an icon name (navigation buttons), a
+    /// description (episodes), or YouTube's own word for the kind of item, in
+    /// the content language (the top search result).
     public var extra: String?
+    /// Whether this album or playlist is in the user's library, when the
+    /// response says so.
+    public var saved: Bool?
 
     public init(id: String, kind: ItemKind, title: String, subtitle: String = "", artists: [EntityLink] = [],
                 album: EntityLink? = nil, artwork: Artwork = Artwork(thumbs: []), videoId: String? = nil,
                 playlistId: String? = nil, browse: BrowseTarget? = nil, play: WatchTarget? = nil,
                 duration: String? = nil, index: String? = nil, explicit: Bool = false,
-                likeStatus: LikeStatus? = nil, setVideoId: String? = nil, color: UInt32? = nil, extra: String? = nil) {
+                likeStatus: LikeStatus? = nil, setVideoId: String? = nil, color: UInt32? = nil, extra: String? = nil,
+                saved: Bool? = nil) {
         self.id = id; self.kind = kind; self.title = title; self.subtitle = subtitle
         self.artists = artists; self.album = album; self.artwork = artwork; self.videoId = videoId
         self.playlistId = playlistId; self.browse = browse; self.play = play; self.duration = duration
         self.index = index; self.explicit = explicit; self.likeStatus = likeStatus
-        self.setVideoId = setVideoId; self.color = color; self.extra = extra
+        self.setVideoId = setVideoId; self.color = color; self.extra = extra; self.saved = saved
     }
 
     public var artistLine: String {
@@ -263,6 +270,13 @@ public struct ContinuationResult: Sendable {
     /// Items appended to an existing shelf (track lists / grids).
     public var items: [MediaItem]
     public var continuation: String?
+
+    public init(shelves: [Shelf] = [], items: [MediaItem] = [], continuation: String? = nil) {
+        self.shelves = shelves; self.items = items; self.continuation = continuation
+    }
+
+    /// Everything in the response, however it was wrapped.
+    public var allItems: [MediaItem] { items.isEmpty ? shelves.flatMap(\.items) : items }
 }
 
 public struct SearchResults: Sendable {
@@ -290,11 +304,19 @@ public struct WatchQueue: Sendable {
     public var lyricsBrowseId: String?
     public var relatedBrowseId: String?
     public var likeStatus: LikeStatus?
+
+    public init(items: [MediaItem] = [], playlistId: String? = nil, continuation: String? = nil,
+                lyricsBrowseId: String? = nil, relatedBrowseId: String? = nil, likeStatus: LikeStatus? = nil) {
+        self.items = items; self.playlistId = playlistId; self.continuation = continuation
+        self.lyricsBrowseId = lyricsBrowseId; self.relatedBrowseId = relatedBrowseId; self.likeStatus = likeStatus
+    }
 }
 
 public struct Lyrics: Sendable, Hashable {
     public var text: String
     public var source: String?
+
+    public init(text: String, source: String? = nil) { self.text = text; self.source = source }
 }
 
 public struct AccountInfo: Sendable, Hashable, Codable {

@@ -1,3 +1,4 @@
+#if LEOTUBE_TOOLS
 import AppKit
 import SwiftUI
 import YTMusicKit
@@ -6,6 +7,185 @@ import YTMusicKit
 /// screens and writes a window snapshot of each to that directory.
 @MainActor
 enum DebugTour {
+    /// Runs the test or tour the environment asks for. True if it replaces the
+    /// normal start.
+    static func start(_ app: AppModel) -> Bool {
+        let player = app.player
+        if ProcessInfo.processInfo.environment["LEOTUBE_DEBUG_WAKETEST"] != nil {
+            app.showWelcome = false
+            Task { await wakeTest(app) }
+            return true
+        }
+        if let dir = ProcessInfo.processInfo.environment["LEOTUBE_DEBUG_TURNTABLE"] {
+            app.showWelcome = false
+            Task { await turntableShots(app, dir: URL(fileURLWithPath: dir)) }
+            return true
+        }
+        if let dir = ProcessInfo.processInfo.environment["LEOTUBE_DEBUG_CASSETTE"] {
+            app.showWelcome = false
+            Task { await cassetteShots(app, dir: URL(fileURLWithPath: dir)) }
+            return true
+        }
+        if let dir = ProcessInfo.processInfo.environment["LEOTUBE_DEBUG_NOWPLAYING"],
+           ProcessInfo.processInfo.environment["LEOTUBE_DEBUG_PLAY"] == nil {
+            app.showWelcome = false
+            Task { await nowPlayingLayout(app, dir: URL(fileURLWithPath: dir)) }
+            return true
+        }
+        if let vid = ProcessInfo.processInfo.environment["LEOTUBE_DEBUG_PLAY"] {
+            app.showWelcome = false
+            player.playRadio(from: MediaItem(id: vid, kind: .song, title: "Debug track", videoId: vid))
+            if let dir = ProcessInfo.processInfo.environment["LEOTUBE_DEBUG_START_SHOTS"] {
+                // Captures how the player looks while a song starts.
+                Task {
+                    if let size = ProcessInfo.processInfo.environment["LEOTUBE_DEBUG_TOUR_SIZE"]?.split(separator: "x").compactMap({ Double($0) }),
+                       size.count == 2, let w = app.mainWindow {
+                        w.setFrame(NSRect(x: 40, y: 40, width: size[0], height: size[1]), display: true)
+                    }
+                    for i in 0..<12 {
+                        NSLog("[start] %.1fs loadingQueue=%d playing=%d buffering=%d ad=%d current=%@", Double(i) * 0.5,
+                              player.isLoadingQueue ? 1 : 0, player.isPlaying ? 1 : 0, player.isBuffering ? 1 : 0,
+                              player.isAd ? 1 : 0, player.current?.title ?? "-")
+                        snapshot(to: URL(fileURLWithPath: dir).appendingPathComponent(String(format: "start-%02d.png", i)))
+                        try? await Task.sleep(for: .milliseconds(500))
+                    }
+                }
+            }
+            if ProcessInfo.processInfo.environment["LEOTUBE_DEBUG_OPEN_QUEUE"] != nil {
+                Task {
+                    try? await Task.sleep(for: .seconds(8))
+                    if let i = ProcessInfo.processInfo.environment["LEOTUBE_DEBUG_QUEUE_AT"].flatMap(Int.init) {
+                        player.debugSetIndex(i)
+                    }
+                    app.showQueuePopover = true
+                    // The popover sometimes doesn't attach on the first try at launch.
+                    for _ in 0..<5 where !NSApp.windows.contains(where: { $0.isVisible && "\(type(of: $0))".contains("Popover") }) {
+                        try? await Task.sleep(for: .seconds(1))
+                        app.showQueuePopover = false
+                        try? await Task.sleep(for: .milliseconds(300))
+                        app.showQueuePopover = true
+                    }
+                    guard ProcessInfo.processInfo.environment["LEOTUBE_DEBUG_SCROLLTEST"] != nil else { return }
+                    try? await Task.sleep(for: .seconds(30))
+                    // Test runs start behind other apps; animate as if the window were in view.
+                    app.isWindowVisible = true
+                    await scrollTest(label: "playing")
+                    player.pause()
+                    try? await Task.sleep(for: .seconds(3))
+                    await scrollTest(label: "paused")
+                }
+            }
+            if let dir = ProcessInfo.processInfo.environment["LEOTUBE_DEBUG_NOWPLAYING"] {
+                Task { await nowPlayingShots(app, dir: URL(fileURLWithPath: dir)) }
+            }
+            if ProcessInfo.processInfo.environment["LEOTUBE_DEBUG_HOLDTEST"] != nil {
+                Task { await holdTest(app) }
+            }
+            if let seek = ProcessInfo.processInfo.environment["LEOTUBE_DEBUG_SEEK"].flatMap(Double.init) {
+                Task {
+                    // Wait for the song itself (not a pre-roll ad) before seeking.
+                    repeat { try? await Task.sleep(for: .seconds(1)) } while player.isAd || player.duration < 60
+                    try? await Task.sleep(for: .seconds(2))
+                    player.seek(to: seek)
+                }
+            }
+            return true
+        }
+        return false
+    }
+
+    /// Test for `LEOTUBE_DEBUG_WAKETEST`: with a song loaded but paused, sends
+    /// the "play" WebKit gives the web page's media session when the Mac wakes,
+    /// as if the Mac had just woken. The song has to stay paused; later, the same
+    /// commands have to reach resume(). Nothing plays: resume() only logs.
+    private static func wakeTest(_ app: AppModel) async {
+        let player = app.player, engine = app.engine
+        let id = "dQw4w9WgXcQ"
+        guard let q = try? await app.client.next(WatchTarget(videoId: id, playlistId: "RDAMVM" + id, params: "wAEB")) else {
+            NSLog("[wake] couldn't load a queue"); return
+        }
+        player.debugOnResume = { NSLog("[wake] resume() reached"); return true }
+        player.debugShowQueue(q.items, source: "Radio")
+        // Wait for the hidden web page and its media session hooks.
+        for _ in 0..<60 {
+            if (try? await engine.webView.evaluateJavaScript("!!window.__lt")) as? Bool == true { break }
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        func report(_ step: String) {
+            let held = player.wake.hold() != nil
+            NSLog("[wake] %@ playing=%d held=%d current=%@", step, player.isPlaying ? 1 : 0, held ? 1 : 0, player.current?.title ?? "-")
+        }
+        report("loaded")
+        player.wake.kernelWake = { [t = Date().addingTimeInterval(-0.4)] in t }
+        _ = try? await engine.webView.evaluateJavaScript("window.webkit.messageHandlers.lt.postMessage({ type: 'remote', action: 'play' }); 1")
+        try? await Task.sleep(for: .seconds(1))
+        report("page-play-after-wake")
+        player.remotePlay(from: "the system")
+        player.remoteTogglePlayPause(from: "the system")
+        try? await Task.sleep(for: .seconds(1))
+        report("system-play-after-wake")
+        player.wake.kernelWake = { [t = Date().addingTimeInterval(-WakeGuard.holdTime - 1)] in t }
+        report("later")
+        // Long after waking, Play from outside has to get through again.
+        _ = try? await engine.webView.evaluateJavaScript("window.webkit.messageHandlers.lt.postMessage({ type: 'remote', action: 'play' }); 1")
+        try? await Task.sleep(for: .seconds(1))
+        player.remotePlay(from: "the system")
+        player.wake.kernelWake = WakeGuard.readKernelWake
+        report("kernel")
+        // A wake in steps, as macOS tells apps about it: back into a dark
+        // wake, then a full wake. The page's play must be held through both.
+        let center = NSWorkspace.shared.notificationCenter
+        center.post(name: NSWorkspace.willSleepNotification, object: NSWorkspace.shared)
+        _ = try? await engine.webView.evaluateJavaScript("window.webkit.messageHandlers.lt.postMessage({ type: 'remote', action: 'play' }); 1")
+        try? await Task.sleep(for: .seconds(1))
+        report("dark-wake")
+        center.post(name: NSWorkspace.didWakeNotification, object: NSWorkspace.shared)
+        _ = try? await engine.webView.evaluateJavaScript("window.webkit.messageHandlers.lt.postMessage({ type: 'remote', action: 'play' }); 1")
+        try? await Task.sleep(for: .seconds(1))
+        report("full-wake")
+        try? await Task.sleep(for: .seconds(WakeGuard.holdTime))
+        report("after-full-wake")
+        _ = try? await engine.webView.evaluateJavaScript("window.webkit.messageHandlers.lt.postMessage({ type: 'remote', action: 'play' }); 1")
+        try? await Task.sleep(for: .seconds(1))
+        NSLog("[wake] done")
+    }
+
+    /// Test for `LEOTUBE_DEBUG_HOLDTEST`: pauses the song, then has the web
+    /// page try to start playback by itself three ways, as it did after the
+    /// Mac woke from sleep. A paused song has to stay paused through all of
+    /// them, and Play has to work afterwards.
+    private static func holdTest(_ app: AppModel) async {
+        let player = app.player, engine = app.engine
+        repeat { try? await Task.sleep(for: .seconds(1)) } while player.isAd || player.duration < 60
+        try? await Task.sleep(for: .seconds(3))
+        func report(_ step: String, seconds: Int = 6) async {
+            for i in 0..<(seconds * 2) {
+                let paused = (try? await engine.webView.evaluateJavaScript(
+                    "(() => { const v = document.querySelector('video'); return v ? v.paused : true })()")) as? Bool ?? true
+                if i == seconds * 2 - 1 || !paused {
+                    NSLog("[hold] %@ %.1fs playing=%d videoPlaying=%d current=%@", step, Double(i) * 0.5,
+                          player.isPlaying ? 1 : 0, paused ? 0 : 1, player.current?.title ?? "-")
+                }
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+        }
+        await report("before-pause", seconds: 1)
+        player.pause()
+        await report("paused")
+        _ = try? await engine.webView.evaluateJavaScript("document.querySelector('video').play(); 1")
+        await report("page-play")
+        engine.webView.reload()
+        await report("page-reload", seconds: 12)
+        _ = try? await engine.webView.evaluateJavaScript("""
+            document.querySelector('ytmusic-app').dispatchEvent(new CustomEvent('yt-navigate', { bubbles: true, composed: true,
+              detail: { endpoint: { watchEndpoint: { videoId: 'jNQXAC9IVRw' } } } })); 1
+            """)
+        await report("page-other-video", seconds: 12)
+        player.resume()
+        await report("resume", seconds: 8)
+        NSLog("[hold] done")
+    }
+
     static func runIfRequested(_ app: AppModel) {
         if ProcessInfo.processInfo.environment["LEOTUBE_DEBUG_SIDEBARTEST"] != nil {
             app.showWelcome = false
@@ -107,10 +287,10 @@ enum DebugTour {
         app.player.debugShowQueue(q.items, source: "Radio · \(q.items.first?.title ?? "")")
         app.showWelcome = false
         if let home = try? await app.client.browse("FEmusic_explore") {
-            app.libraryPlaylists = home.shelves.flatMap(\.items).filter { $0.browse != nil && ($0.kind == .playlist || $0.kind == .album) }
+            app.library.debugShow(home.shelves.flatMap(\.items).filter { $0.browse != nil && ($0.kind == .playlist || $0.kind == .album) })
         }
-        if app.libraryPlaylists.isEmpty, let home = try? await app.client.home() {
-            app.libraryPlaylists = home.shelves.flatMap(\.items).filter { $0.browse != nil && ($0.kind == .playlist || $0.kind == .album) }
+        if app.library.playlists.isEmpty, let home = try? await app.client.home() {
+            app.library.debugShow(home.shelves.flatMap(\.items).filter { $0.browse != nil && ($0.kind == .playlist || $0.kind == .album) })
         }
         for (w, h) in [(1480, 920), (899, 900), (1100, 700), (600, 500)] {
             app.showNowPlaying = false
@@ -134,7 +314,7 @@ enum DebugTour {
            size.count == 2, let w = app.mainWindow {
             w.setFrame(NSRect(x: 40, y: 40, width: size[0], height: size[1]), display: true)
         }
-        repeat { try? await Task.sleep(for: .seconds(1)) } while p.isAd || p.duration < 60 || p.upNext.isEmpty
+        repeat { try? await Task.sleep(for: .seconds(1)) } while p.isAd || p.duration < 60 || !p.queue.hasNext
         app.mainWindow?.orderFrontRegardless()
         app.showNowPlaying = true
         // Test windows start behind other apps; animate as if in view.
@@ -236,7 +416,7 @@ enum DebugTour {
         func wait(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
         let p = app.player
         var s = view.debugState
-        s.trackID = p.current?.id; s.artworkURL = p.current?.artwork.url(size: 544); s.order = p.index
+        s.trackID = p.queue.current?.id.uuidString; s.artworkURL = p.current?.artwork.url(size: 544); s.order = p.index
         s.isPlaying = false; s.isBuffering = false; s.isAd = false; s.duration = 212; s.time = 0; s.date = .now; s.isVisible = true
         view.debugApply(s)
         await wait(1); shot("01-rest")
@@ -249,8 +429,8 @@ enum DebugTour {
         view.debugApply(s)
         await wait(0.45); shot("05-seeking")
         await wait(1.5); shot("06-near-end")
-        let next = p.upNext.first
-        s.trackID = next?.id ?? "debug-next"; s.artworkURL = next?.artwork.url(size: 544); s.order += 1; s.time = 0; s.date = .now
+        let next = p.queue.next
+        s.trackID = next?.id.uuidString ?? "debug-next"; s.artworkURL = next?.item.artwork.url(size: 544); s.order += 1; s.time = 0; s.date = .now
         view.debugApply(s)
         await wait(0.45); shot("07-arm-back")
         await wait(0.55); shot("08-record-leaving")
@@ -413,3 +593,4 @@ enum DebugTour {
         return nil
     }
 }
+#endif

@@ -148,7 +148,8 @@ struct ListShelf: View {
                 ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
                     TrackRow(item: item, number: playsAsList ? idx + 1 : nil, showAlbum: true, onPlay: {
                         if playsAsList, item.videoId != nil {
-                            app.player.play(items: shelf.items, startAt: idx, source: shelf.title.isEmpty ? nil : shelf.title)
+                            app.player.play(items: shelf.items, startAt: idx, source: shelf.title.isEmpty ? nil : shelf.title,
+                                            continuation: shelf.continuation)
                         } else {
                             app.open(item)
                         }

@@ -2,17 +2,6 @@ import AppKit
 import WebKit
 import YTMusicKit
 
-struct EngineState: Equatable {
-    var ready = false
-    var time: Double = 0
-    var duration: Double = 0
-    var paused = true
-    var buffering = false
-    var videoId: String?
-    var isAd = false
-    var error: String?
-}
-
 /// Audio engine backed by an invisible YouTube Music web player.
 ///
 /// Streams from YouTube are signed, throttled and protected in ways that change
@@ -20,40 +9,69 @@ struct EngineState: Equatable {
 /// to get full-quality, Premium-aware playback. The UI never shows this view –
 /// it is driven entirely through a small JavaScript bridge.
 @MainActor
-final class PlayerEngine: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
-    enum Event {
-        case ended, play, pause
-        /// A media key / Control Center command delivered through the web page.
-        case remote(String, Double?)
-    }
-
+final class PlayerEngine: NSObject, PlaybackEngine, WKScriptMessageHandler, WKNavigationDelegate {
     let webView: WKWebView
-    private var pollTimer: Timer?
-    private(set) var expectedVideoId: String?
-    private var loadIssuedAt = Date.distantPast
-    private var volume: Double = 0.8
-    private var lastState = EngineState()
-    /// Videos already retried with a full page load after an in-app load failed.
     /// Holds the web view; never shown (see init).
     private let hostWindow: NSWindow
-    private var pageLoadRetried: Set<String> = []
-    /// The video an "ended" event was already reported for, so a track can
-    /// only finish once however many signals (JS, polling, guard) notice it.
-    private var endedReportedFor: String?
+    var onState: ((EngineState) -> Void)?
+    var onEvent: ((EngineEvent) -> Void)?
+
     /// Whether LeoTube wants music playing. Only our own play, load and pause
     /// commands change it. While it's false the web page may not start
     /// playback by itself: after the Mac woke from sleep, the web app restarted
     /// a song that had been paused for 45 minutes.
     private(set) var wantsPlayback = false
+    private var volume: Double = 0.8
+    private var volumeTask: Task<Void, Never>?
+    private var lastState = EngineState()
+
+    /// The song that should be on, and how putting it there is going.
+    private var expectedVideoId: String?
+    private var loadIssuedAt = Date.distantPast
+    /// The song has shown up in the page, with a length.
+    private var isInPlace = false
+    private var reasserts = 0
+    /// The song was retried with a full page load after an in-app load failed.
+    private var pageLoadRetried = false
+    /// Where the song has to go once it's in place, and how often that was tried.
+    private var pendingSeek: (time: Double, tries: Int)?
+    /// A page is on its way; what the old one says no longer counts.
+    private var isNavigating = false
+    /// Why the page couldn't be loaded.
+    private var pageProblem: PlaybackProblem?
+    /// The page went away while paused; it's loaded again on Play.
+    private var isPageLost = false
+    private var crashes: [Date] = []
+
+    /// "Ended" was reported, so the song can only finish once however many
+    /// signals (JS, polling, guard) notice it.
+    private var endedReported = false
+    /// The song was just sent back from its end; until the page gets there, a
+    /// position near the end is old news.
+    private var leavingEndUntil: Date?
+
+    private var pollTask: Task<Void, Never>?
+    /// Goes up with every command, so a poll that was under way meanwhile is
+    /// known to be out of date.
+    private var commands = 0
 
     static let debug = ProcessInfo.processInfo.environment["LEOTUBE_DEBUG"] != nil
+    /// For test runs that must not make a sound.
+    private static let isMuted = ProcessInfo.processInfo.environment["LEOTUBE_DEBUG_MUTE"] != nil
     /// Test hook: disables both early-end mechanisms, so a track plays to its
     /// real end and the web app's autoplay (and the guard) can be exercised.
-    static let debugNoEarlyEnd = ProcessInfo.processInfo.environment["LEOTUBE_DEBUG_NO_EARLY_END"] != nil
-    var onState: ((EngineState) -> Void)?
-    var onEvent: ((Event) -> Void)?
+    #if LEOTUBE_TOOLS
+    private static let debugNoEarlyEnd = ProcessInfo.processInfo.environment["LEOTUBE_DEBUG_NO_EARLY_END"] != nil
+    #else
+    private static let debugNoEarlyEnd = false
+    #endif
+    private static let home = URL(string: "https://music.youtube.com/")!
 
-    init(dataStore: WKWebsiteDataStore) {
+    /// Opens a page of YouTube Music; tests open one of their own instead.
+    private let open: @MainActor (WKWebView, URL) -> Void
+
+    init(dataStore: WKWebsiteDataStore, open: @escaping @MainActor (WKWebView, URL) -> Void = { $0.load(URLRequest(url: $1)) }) {
+        self.open = open
         let config = WKWebViewConfiguration()
         config.websiteDataStore = dataStore
         config.mediaTypesRequiringUserActionForPlayback = []
@@ -91,42 +109,147 @@ final class PlayerEngine: NSObject, WKScriptMessageHandler, WKNavigationDelegate
 
     func warmUp() {
         guard webView.url == nil else { return }
-        webView.load(URLRequest(url: URL(string: "https://music.youtube.com/")!))
-        startPolling()
+        open(webView, Self.home)
     }
 
-    func load(videoId: String, playlistId: String?) {
+    /// Starts the page over (another account, or a fresh visitor). The song
+    /// that was on carries on, or waits for Play if it was paused.
+    func reloadPage() {
+        commands += 1
+        recover()
+    }
+
+    func load(videoId: String, at time: Double, reload: Bool) {
+        commands += 1
+        let isSame = videoId == expectedVideoId && isInPlace && lastState.problem == nil
         wantsPlayback = true
-        issueLoad(videoId)
-    }
-
-    /// Puts our track back in the web app without starting it if it's paused.
-    private func reassert(_ videoId: String) {
-        issueLoad(videoId)
-    }
-
-    private func issueLoad(_ videoId: String) {
-        if expectedVideoId != videoId {
-            pageLoadRetried.removeAll()
-            endedReportedFor = nil
+        endedReported = false
+        guard reload || !isSame || isPageLost else {
+            // The song is there already (it repeats): the web app would ignore
+            // a request for the video it's showing.
+            seek(to: time)
+            play()
+            return
         }
         expectedVideoId = videoId
-        loadIssuedAt = Date()
+        isInPlace = false
+        reasserts = 0
+        pageLoadRetried = false
+        pageProblem = nil
+        isPageLost = false
+        leavingEndUntil = nil
+        pendingSeek = time > 0 ? (time, 0) : nil
+        lastState = EngineState()
+        if reload { loadPage(videoId) } else { issueLoad(videoId) }
         startPolling()
+    }
+
+    func play() {
+        commands += 1
+        wantsPlayback = true
+        if isPageLost, let expected = expectedVideoId {
+            isPageLost = false
+            loadPage(expected)
+        } else {
+            run("window.__lt && window.__lt.play()")
+        }
+        startPolling()
+    }
+
+    func pause() {
+        commands += 1
+        wantsPlayback = false
+        run("window.__lt && window.__lt.pause()")
+    }
+
+    func stop() {
+        expectedVideoId = nil
+        isInPlace = false
+        pendingSeek = nil
+        isPageLost = false
+        pause()
+    }
+
+    func seek(to seconds: Double) {
+        commands += 1
+        let duration = lastState.duration
+        if duration <= 0 || seconds < duration - 1 {
+            endedReported = false
+            leavingEndUntil = Date().addingTimeInterval(3)
+        }
+        lastState.time = seconds
+        // Until the song is there, this would move the previous one.
+        guard isInPlace, !isPageLost else { pendingSeek = (seconds, 0); return }
+        pendingSeek = nil
+        sendSeek(seconds)
+        startPolling()
+    }
+
+    private func sendSeek(_ seconds: Double) {
+        run("window.__lt && window.__lt.seek(t)", ["t": seconds])
+    }
+
+    /// A drag sends dozens of these a second; the page gets the latest one now
+    /// and then.
+    func setVolume(_ v: Double) {
+        volume = Self.isMuted ? 0 : v
+        guard volumeTask == nil else { return }
+        volumeTask = Task {
+            try? await Task.sleep(for: .milliseconds(50))
+            volumeTask = nil
+            run("window.__lt && window.__lt.volume(v)", ["v": volume])
+        }
+    }
+
+    private func run(_ js: String, _ arguments: [String: Any] = [:]) {
+        Task { _ = try? await webView.callAsyncJavaScript(js, arguments: arguments, in: nil, contentWorld: .page) }
+    }
+
+    // MARK: - Loading songs
+
+    /// Puts our song on inside the web app, without starting it if it's paused.
+    private func issueLoad(_ videoId: String) {
+        loadIssuedAt = Date()
         let hold = !wantsPlayback
         Task {
             let ok = (try? await webView.callAsyncJavaScript(
                 "return window.__lt ? window.__lt.load(id, vol, hold) : false",
                 arguments: ["id": videoId, "vol": volume, "hold": hold], in: nil, contentWorld: .page)) as? Bool ?? false
-            if !ok { loadPage(videoId) }
+            if !ok, expectedVideoId == videoId, !isInPlace { loadPage(videoId) }
         }
     }
 
     private func loadPage(_ videoId: String) {
+        loadIssuedAt = Date()
+        isInPlace = false
+        isNavigating = true
+        pageProblem = nil
         var c = URLComponents(string: "https://music.youtube.com/watch")!
         c.queryItems = [URLQueryItem(name: "v", value: videoId)]
-        webView.load(URLRequest(url: c.url!))
+        open(webView, c.url!)
     }
+
+    /// Brings the page back, with our song where it was.
+    private func recover() {
+        guard let expected = expectedVideoId else {
+            open(webView, Self.home)
+            return
+        }
+        if pendingSeek == nil, lastState.time > 1 { pendingSeek = (lastState.time, 0) }
+        isInPlace = false
+        pageLoadRetried = false
+        reasserts = 0
+        if wantsPlayback {
+            loadPage(expected)
+            startPolling()
+        } else {
+            isPageLost = true
+            stopPolling()
+            open(webView, Self.home)
+        }
+    }
+
+    // MARK: - Now Playing
 
     /// Metadata shown by the system Now Playing UI when WebKit owns it.
     private var nowPlayingMetadata: [String: Any]?
@@ -140,68 +263,52 @@ final class PlayerEngine: NSObject, WKScriptMessageHandler, WKNavigationDelegate
 
     private func applyNowPlayingMetadata() {
         guard let m = nowPlayingMetadata else { return }
-        Task {
-            let r = try? await webView.callAsyncJavaScript("""
-                if (!window.__lt || !window.__lt.setMetadata) return 'no bridge';
-                window.__lt.setMetadata(m);
-                const md = navigator.mediaSession.metadata;
-                return md ? ('set: ' + md.title) : 'metadata still null';
-                """, arguments: ["m": m], in: nil, contentWorld: .page)
-            if Self.debug { NSLog("[engine] now playing metadata: %@", String(describing: r ?? "error")) }
-        }
-    }
-
-    func play() {
-        wantsPlayback = true
-        run("window.__lt && window.__lt.play()")
-    }
-
-    func pause() {
-        wantsPlayback = false
-        run("window.__lt && window.__lt.pause()")
-    }
-    func stop() {
-        expectedVideoId = nil
-        pause()
-    }
-
-    func seek(to seconds: Double) {
-        Task { _ = try? await webView.callAsyncJavaScript("window.__lt && window.__lt.seek(t)", arguments: ["t": seconds], in: nil, contentWorld: .page) }
-    }
-
-    func setVolume(_ v: Double) {
-        volume = v
-        Task { _ = try? await webView.callAsyncJavaScript("window.__lt && window.__lt.volume(v)", arguments: ["v": v], in: nil, contentWorld: .page) }
-    }
-
-    private func run(_ js: String) {
-        Task { _ = try? await webView.callAsyncJavaScript(js, arguments: [:], in: nil, contentWorld: .page) }
+        run("window.__lt && window.__lt.setMetadata && window.__lt.setMetadata(m)", ["m": m])
     }
 
     // MARK: - State polling
 
+    /// Asks the page how it's doing twice a second while something should be
+    /// playing, one question at a time. Once a pause has settled it stops, so
+    /// a paused LeoTube uses no energy; commands, and the page trying to play
+    /// by itself, start it again.
     private func startPolling() {
-        guard pollTimer == nil else { return }
-        let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
-            Task { @MainActor in await self?.poll() }
+        pollTask?.cancel()
+        pollTask = Task { [weak self] in
+            var quiet = 0
+            while !Task.isCancelled, quiet < 10 {
+                await self?.poll()
+                try? await Task.sleep(for: .milliseconds(500))
+                guard let self else { return }
+                let settled = !self.wantsPlayback && self.lastState.paused
+                quiet = settled ? quiet + 1 : 0
+            }
+            if !Task.isCancelled { self?.pollTask = nil }
         }
-        RunLoop.main.add(t, forMode: .common)
-        pollTimer = t
+    }
+
+    private func stopPolling() {
+        pollTask?.cancel()
+        pollTask = nil
     }
 
     private func poll() async {
-        guard let dict = (try? await webView.callAsyncJavaScript(
+        let command = commands
+        let dict = (try? await webView.callAsyncJavaScript(
             "return window.__lt ? window.__lt.state() : null", arguments: [:], in: nil, contentWorld: .page)) as? [String: Any]
-        else { return }
+        guard !Task.isCancelled, command == commands else { return }
         var s = EngineState()
-        s.ready = dict["ready"] as? Bool ?? false
-        s.time = (dict["t"] as? NSNumber)?.doubleValue ?? 0
-        s.duration = (dict["d"] as? NSNumber)?.doubleValue ?? 0
-        s.paused = dict["paused"] as? Bool ?? true
-        s.buffering = dict["buffering"] as? Bool ?? false
-        s.videoId = dict["vid"] as? String
-        s.isAd = dict["ad"] as? Bool ?? false
-        s.error = dict["err"] as? String
+        if let dict, !isNavigating {
+            s.ready = dict["ready"] as? Bool ?? false
+            s.time = (dict["t"] as? NSNumber)?.doubleValue ?? 0
+            s.duration = (dict["d"] as? NSNumber)?.doubleValue ?? 0
+            s.paused = dict["paused"] as? Bool ?? true
+            s.buffering = dict["buffering"] as? Bool ?? false
+            s.videoId = dict["vid"] as? String
+            s.isAd = dict["ad"] as? Bool ?? false
+            if let status = dict["status"] as? String { s.problem = PlaybackProblem(status: status, reason: dict["reason"] as? String) }
+        }
+        s.problem = pageProblem ?? s.problem
 
         // Music the user paused stays paused, whatever started it (the web app
         // recovering after sleep, a page reload). The page's own guard
@@ -212,55 +319,86 @@ final class PlayerEngine: NSObject, WKScriptMessageHandler, WKNavigationDelegate
             s.paused = true
             s.buffering = false
         }
-
-        // In-app loads can be rejected (e.g. bot checks for signed-out
-        // sessions) or stall at 0:00 where a full page load succeeds: retry
-        // once that way.
-        let stalled = wantsPlayback && s.videoId == expectedVideoId && !s.isAd && s.time < 0.5 && (s.buffering || s.duration == 0)
-            && Date().timeIntervalSince(loadIssuedAt) > 8
-        if wantsPlayback, s.error != nil || stalled, let expected = expectedVideoId, s.videoId == expected, !pageLoadRetried.contains(expected) {
-            if Self.debug { NSLog("[engine] retrying %@ with a page load (%@)", expected, s.error ?? "stalled") }
-            pageLoadRetried.insert(expected)
-            loadIssuedAt = Date()
-            loadPage(expected)
-            return
+        if let expected = expectedVideoId {
+            guard follow(expected, &s) else { return }
         }
-        // Still stuck after the page-load retry: surface it as an error so the
-        // queue can move on (or stop after repeated failures).
-        if stalled, s.error == nil, let expected = expectedVideoId, pageLoadRetried.contains(expected),
-           Date().timeIntervalSince(loadIssuedAt) > 15 {
-            s.error = "The song didn’t start"
-        }
-
-        // Backup for the bridge's early pause (its timeupdate events can be
-        // throttled in the background): finish the track ourselves in its last
-        // second, before the web app's own autoplay can start something else.
-        if !Self.debugNoEarlyEnd, let expected = expectedVideoId, s.videoId == expected, !s.isAd, !s.paused,
-           s.duration > 2, s.duration - s.time < 0.9 {
-            reportEnded(pausing: true)
-        }
-
-        // Our queue is the source of truth. If the web app is still showing a
-        // different video well after our load, re-assert ours. (This never
-        // advances the queue — that only happens via reportEnded.)
-        if let expected = expectedVideoId, let vid = s.videoId, vid != expected, !s.isAd,
-           Date().timeIntervalSince(loadIssuedAt) > 4 {
-            loadIssuedAt = Date()
-            reassert(expected)
-            return
-        }
-        // Never report a foreign video's progress.
-        if let expected = expectedVideoId, s.videoId != nil, s.videoId != expected, !s.isAd {
-            s.time = 0; s.duration = 0
-        }
-        if Self.debug, let vw = dict["vw"] as? NSNumber, let vh = dict["vh"] as? NSNumber, vw.intValue > 0 {
-            NSLog("[engine] video %dx%d", vw.intValue, vh.intValue)
-        }
-        if Self.debug { NSLog("[engine] ready=%d t=%.1f d=%.1f paused=%d buf=%d vid=%@ expected=%@ ad=%d err=%@ url=%@", s.ready ? 1 : 0, s.time, s.duration, s.paused ? 1 : 0, s.buffering ? 1 : 0, s.videoId ?? "-", expectedVideoId ?? "-", s.isAd ? 1 : 0, s.error ?? "-", webView.url?.absoluteString ?? "-") }
+        if Self.debug { NSLog("[engine] ready=%d t=%.1f d=%.1f paused=%d buf=%d vid=%@ expected=%@ ad=%d problem=%@ url=%@", s.ready ? 1 : 0, s.time, s.duration, s.paused ? 1 : 0, s.buffering ? 1 : 0, s.videoId ?? "-", expectedVideoId ?? "-", s.isAd ? 1 : 0, s.problem?.message ?? "-", webView.url?.absoluteString ?? "-") }
         if s != lastState {
             lastState = s
             onState?(s)
         }
+    }
+
+    /// Our queue is the source of truth: makes sure the page plays the song it
+    /// should, from where it should. False if the state isn't worth reporting.
+    private func follow(_ expected: String, _ s: inout EngineState) -> Bool {
+        // The song gets its full time to load after an ad.
+        if s.isAd { loadIssuedAt = Date() }
+        let waited = Date().timeIntervalSince(loadIssuedAt)
+        let isOurs = s.videoId == expected
+        if isOurs, !s.isAd, s.duration > 0, s.problem == nil {
+            isInPlace = true
+            reasserts = 0
+        }
+
+        if pageProblem == nil, !s.isAd {
+            // The web app is still (or again) showing something else.
+            if s.videoId != nil, !isOurs, waited > 4, reasserts == 0 {
+                reasserts += 1
+                issueLoad(expected)
+                return false
+            }
+            // In-app loads can be rejected (e.g. bot checks for signed-out
+            // sessions) or stall where a full page load succeeds: retry once
+            // that way, and report it if that doesn't help either.
+            let stalled = !isOurs || (s.time < 0.5 && (s.buffering || s.duration == 0))
+            if wantsPlayback, (isOurs && s.problem != nil) || (stalled && waited > 8) {
+                if !pageLoadRetried {
+                    if Self.debug { NSLog("[engine] retrying %@ with a page load (%@)", expected, s.problem?.message ?? "stalled") }
+                    pageLoadRetried = true
+                    loadPage(expected)
+                    return false
+                }
+                if s.problem == nil, waited > 15 {
+                    s.problem = PlaybackProblem(.unplayable, String(localized: "The song didn’t start"))
+                }
+            }
+        }
+        if s.problem != nil {
+            s.videoId = expected
+            return true
+        }
+
+        if isOurs, !s.isAd {
+            // Go to where the song should start, checking that it got there:
+            // the player ignores a seek that comes too early.
+            if let p = pendingSeek {
+                if !isInPlace || abs(s.time - p.time) > 3 {
+                    if p.tries >= 8 {
+                        pendingSeek = nil
+                    } else {
+                        if isInPlace { sendSeek(p.time); pendingSeek?.tries += 1 }
+                        s.time = p.time
+                        s.isResuming = true
+                    }
+                } else {
+                    pendingSeek = nil
+                }
+            }
+            // Backup for the bridge's early pause (its timeupdate events can be
+            // throttled in the background): finish the track ourselves in its
+            // last second, before the web app's own autoplay can start
+            // something else.
+            let atEnd = s.duration > 2 && s.duration - s.time < 0.9
+            if !atEnd { leavingEndUntil = nil }
+            if !Self.debugNoEarlyEnd, atEnd, !s.isResuming, reportEnded(pausing: true) { return false }
+        } else if !isOurs, !s.isAd {
+            // Never report a foreign video's progress.
+            s.time = pendingSeek?.time ?? 0
+            s.duration = 0
+            s.isResuming = pendingSeek != nil
+        }
+        return true
     }
 
     // MARK: - WKScriptMessageHandler
@@ -277,45 +415,80 @@ final class PlayerEngine: NSObject, WKScriptMessageHandler, WKNavigationDelegate
             // bridge has already paused and muted it. If our track was at its
             // end, that's a missed "ended"; otherwise put our track back.
             guard let expected = expectedVideoId else { return }
-            let nearEnd = lastState.videoId == expected && lastState.duration > 0 && lastState.duration - lastState.time < 6
+            let nearEnd = isInPlace && lastState.duration > 0 && lastState.duration - lastState.time < 6
             if nearEnd {
                 reportEnded(pausing: false)
             } else if Date().timeIntervalSince(loadIssuedAt) > 1.5 {
-                reassert(expected)
+                issueLoad(expected)
             }
+            if pollTask == nil { startPolling() }
         case "remote":
             guard let action = body["action"] as? String else { return }
-            if Self.debug { NSLog("[remote] %@ (via web page)", action) }
             onEvent?(.remote(action, (body["t"] as? NSNumber)?.doubleValue))
-        case "play": onEvent?(.play)
-        case "pause": onEvent?(.pause)
-        case "log": NSLog("[LeoTube web] %@", String(describing: body["msg"] ?? ""))
+        case "play":
+            onEvent?(.play)
+            if pollTask == nil { startPolling() }
         default: break
         }
     }
 
-    private func reportEnded(pausing: Bool) {
+    @discardableResult
+    private func reportEnded(pausing: Bool) -> Bool {
         // A paused song can't finish; a stray signal mustn't start the next one.
-        guard wantsPlayback, let expected = expectedVideoId, endedReportedFor != expected else { return }
-        endedReportedFor = expected
+        guard wantsPlayback, let expected = expectedVideoId, !endedReported else { return false }
+        if let until = leavingEndUntil, Date() < until { return false }
+        endedReported = true
         if pausing { pause() }
         if Self.debug { NSLog("[engine] ended %@ (native=%d)", expected, pausing ? 1 : 0) }
         onEvent?(.ended)
+        return true
     }
 
+    // MARK: - WKNavigationDelegate
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { isNavigating = false }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        if let expected = expectedVideoId {
+        if let expected = expectedVideoId, !isPageLost {
             // A full page load starts a fresh bridge: tell it which video is ours.
             // If we're paused, keep the reloaded page from playing.
-            let hold = !wantsPlayback
-            Task {
-                _ = try? await webView.callAsyncJavaScript(
-                    "if (window.__lt) { window.__lt.expected = id; if (hold) window.__lt.pause(); }",
-                    arguments: ["id": expected, "hold": hold], in: nil, contentWorld: .page)
-                applyNowPlayingMetadata()
-            }
+            run("if (window.__lt) { window.__lt.expected = id; window.__lt.volume(vol); if (hold) window.__lt.pause(); }",
+                ["id": expected, "vol": volume, "hold": !wantsPlayback])
+            applyNowPlayingMetadata()
         } else {
-            run("window.__lt && window.__lt.pause()")
+            run("if (window.__lt) { window.__lt.volume(vol); window.__lt.pause(); }", ["vol": volume])
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        pageFailed(error)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        pageFailed(error)
+    }
+
+    private func pageFailed(_ error: Error) {
+        let e = error as NSError
+        // Replaced by a newer load.
+        if e.domain == NSURLErrorDomain && e.code == NSURLErrorCancelled || e.domain == "WebKitErrorDomain" && e.code == 102 { return }
+        isNavigating = false
+        if Self.debug { NSLog("[engine] page failed: %@", error.localizedDescription) }
+        // Nothing to say if nobody is waiting; the next song loads the page again.
+        if expectedVideoId != nil, wantsPlayback { pageProblem = PlaybackProblem(.network, error.localizedDescription) }
+    }
+
+    /// The page's process crashed or was ended by the system, taking the song
+    /// with it.
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        commands += 1
+        crashes = crashes.filter { $0.timeIntervalSinceNow > -60 } + [Date()]
+        if Self.debug { NSLog("[engine] the web page's process ended (%d)", crashes.count) }
+        if crashes.count > 3, wantsPlayback {
+            pageProblem = PlaybackProblem(.network, String(localized: "The player keeps stopping. Try again in a moment."))
+            startPolling()
+        } else {
+            recover()
         }
     }
 
@@ -384,14 +557,21 @@ final class PlayerEngine: NSObject, WKScriptMessageHandler, WKNavigationDelegate
           if (p && p.setVolume) { p.setVolume(Math.round(x * 100)); if (p.unMute) p.unMute(); }
           const v = this.video(); if (v) { v.volume = x; v.muted = false; }
         },
+        // "Are you still listening?"
+        dismissPrompt() {
+          const d = document.querySelector('ytmusic-you-there-renderer');
+          const b = d && d.querySelector('button, yt-button-renderer, .yt-spec-button-shape-next');
+          if (b) b.click();
+        },
         state() {
           const v = this.video(), p = this.player();
-          let err = null;
+          let status = null, reason = null;
           try {
             const r = p && p.getPlayerResponse ? p.getPlayerResponse() : null;
             const st = r && r.playabilityStatus;
-            if (st && st.status && st.status !== 'OK' && st.status !== 'LIVE_STREAM_OFFLINE') err = st.reason || st.status;
+            if (st && st.status && st.status !== 'OK' && st.status !== 'LIVE_STREAM_OFFLINE') { status = st.status; reason = st.reason || null; }
           } catch (e) {}
+          this.dismissPrompt();
           return {
             ready: !!(p && typeof p.loadVideoById === 'function'),
             t: v ? v.currentTime : 0,
@@ -400,8 +580,7 @@ final class PlayerEngine: NSObject, WKScriptMessageHandler, WKNavigationDelegate
             buffering: v ? (v.readyState < 3 && !v.paused) : false,
             vid: this.currentVid(),
             ad: this.isAd(),
-            vw: v ? v.videoWidth : 0, vh: v ? v.videoHeight : 0,
-            err: err
+            status: status, reason: reason
           };
         }
       };
@@ -410,9 +589,8 @@ final class PlayerEngine: NSObject, WKScriptMessageHandler, WKNavigationDelegate
       // never kicks in; the native queue decides what plays next.
       // Ads swap media under the same element; ignore end signals around them.
       lt.adSeenAt = 0;
-      setInterval(() => {
-        if (lt.isAd()) { lt.adSeenAt = Date.now(); lt.endSent = false; }
-      }, 250);
+      const noteAd = () => { if (lt.isAd()) { lt.adSeenAt = Date.now(); lt.endSent = false; } };
+      ['play', 'playing', 'loadeddata', 'timeupdate'].forEach((t) => document.addEventListener(t, noteAd, true));
       const nearAd = () => lt.isAd() || Date.now() - lt.adSeenAt < 2500;
       document.addEventListener('timeupdate', (e) => {
         const v = e.target;
@@ -445,6 +623,7 @@ final class PlayerEngine: NSObject, WKScriptMessageHandler, WKNavigationDelegate
       const holdPaused = (e) => {
         if (!(e.target instanceof HTMLMediaElement) || !lt.hold) return false;
         e.target.pause();
+        post({ type: 'play' });
         return true;
       };
       document.addEventListener('playing', holdPaused, true);
@@ -452,7 +631,6 @@ final class PlayerEngine: NSObject, WKScriptMessageHandler, WKNavigationDelegate
         if (holdPaused(e)) return;
         if (e.target instanceof HTMLMediaElement) post({ type: 'play' });
       }, true);
-      document.addEventListener('pause', (e) => { if (e.target instanceof HTMLMediaElement) post({ type: 'pause' }); }, true);
 
       // macOS usually makes WebKit's media process the system "Now Playing"
       // app, so media keys and Control Center commands arrive here. Forward
@@ -477,12 +655,6 @@ final class PlayerEngine: NSObject, WKScriptMessageHandler, WKNavigationDelegate
           };
         }
       } catch (e) {}
-
-      // Auto-dismiss "Are you still listening?" prompts.
-      setInterval(() => {
-        const d = document.querySelector('ytmusic-you-there-renderer');
-        if (d) { const b = d.querySelector('button, yt-button-renderer, .yt-spec-button-shape-next'); if (b) b.click(); }
-      }, 2000);
     })();
     """#
 }

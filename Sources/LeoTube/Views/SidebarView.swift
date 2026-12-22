@@ -3,7 +3,6 @@ import YTMusicKit
 
 struct SidebarView: View {
     @Environment(AppModel.self) private var app
-    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         @Bindable var app = app
@@ -17,11 +16,11 @@ struct SidebarView: View {
 
             if app.auth.isSignedIn {
                 Section("Your Music") {
-                    SidebarCollectionRow(title: "Liked Music", subtitle: "Auto playlist", symbol: "heart.fill")
-                        .tag(SidebarItem.collection(BrowseTarget(browseId: "VLLM"), title: "Liked Music"))
+                    SidebarCollectionRow(title: String(localized: "Liked Music"), subtitle: String(localized: "Auto playlist"), symbol: "heart.fill")
+                        .tag(SidebarItem.collection(BrowseTarget(browseId: "VLLM"), title: String(localized: "Liked Music")))
                 }
                 Section {
-                    ForEach(app.libraryPlaylists.filter { $0.browse?.browseId != "VLLM" }) { p in
+                    ForEach(app.library.playlists.filter { $0.browse?.browseId != "VLLM" }) { p in
                         if let b = p.browse {
                             SidebarPlaylistRow(item: p)
                                 .tag(SidebarItem.collection(b, title: p.title))
@@ -39,6 +38,7 @@ struct SidebarView: View {
                         }
                         .buttonStyle(.plain)
                         .help("New Playlist")
+                        .accessibilityLabel("New Playlist")
                     }
                 }
             }
@@ -109,7 +109,7 @@ struct AccountBadge: View {
                     ArtworkView(artwork: app.auth.account?.avatar, size: 96, circle: true, placeholderSymbol: "person.fill")
                         .frame(width: 30, height: 30)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(app.auth.account?.name ?? "Signed in")
+                        Text(app.auth.account?.name ?? String(localized: "Signed in"))
                             .font(.system(size: 13, weight: .semibold)).lineLimit(1)
                         Text(app.auth.account?.handle ?? "YouTube Music")
                             .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)

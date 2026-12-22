@@ -61,6 +61,7 @@ struct ItemCard: View {
         .onHover { h in withAnimation(.spring(duration: 0.28)) { hovering = h } }
         .onTapGesture { app.open(item) }
         .contextMenu { ItemMenu(item: item) }
+        .actsAsButton { app.open(item) }
     }
 
     private var subtitle: String {
@@ -112,8 +113,13 @@ struct CompactItemRow: View {
         .hoverHighlight(cornerRadius: 10)
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
-        .onTapGesture { if let onPlay { onPlay() } else { app.open(item) } }
+        .onTapGesture(perform: activate)
         .contextMenu { ItemMenu(item: item) }
+        .actsAsButton(activate)
+    }
+
+    private func activate() {
+        if let onPlay { onPlay() } else { app.open(item) }
     }
 }
 

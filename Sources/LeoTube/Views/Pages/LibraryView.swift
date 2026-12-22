@@ -7,6 +7,17 @@ enum LibraryTab: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    var title: String {
+        switch self {
+        case .playlists: return String(localized: "Playlists")
+        case .songs: return String(localized: "Songs")
+        case .albums: return String(localized: "Albums")
+        case .artists: return String(localized: "Artists")
+        case .podcasts: return String(localized: "Podcasts")
+        case .history: return String(localized: "History")
+        }
+    }
+
     var browseId: String {
         switch self {
         case .playlists: return "FEmusic_liked_playlists"
@@ -35,11 +46,13 @@ struct LibraryView: View {
     @AppStorage("libraryTab") private var tab: LibraryTab = .playlists
     @State private var loader = PageLoader()
 
+    private var target: BrowseTarget { BrowseTarget(browseId: tab.browseId) }
+
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 26) {
                 HStack(alignment: .bottom) {
-                    PageTitle(title: "Your Library")
+                    PageTitle(title: String(localized: "Your Library"))
                     Spacer()
                     if app.auth.isSignedIn, tab == .playlists {
                         Button {
@@ -58,16 +71,17 @@ struct LibraryView: View {
                     tabBar
                     content
                 } else {
-                    SignInPrompt(message: "Sign in to see your playlists, liked songs, albums and listening history.")
+                    SignInPrompt(message: String(localized: "Sign in to see your playlists, liked songs, albums and listening history."))
                 }
             }
             .padding(.top, 8)
             .padding(.bottom, 40)
         }
         .background(alignment: .top) { PageGlow(color: Color(red: 0.2, green: 0.7, blue: 0.6)) }
-        .task(id: TaskKey(target: BrowseTarget(browseId: tab.browseId), session: app.sessionID, revision: app.libraryRevision)) {
+        .task(id: app.pages.key(target)) {
             guard app.auth.isSignedIn else { return }
-            await loader.loadFresh(app, target: BrowseTarget(browseId: tab.browseId))
+            // The library also changes elsewhere: on the phone, on the web.
+            await loader.load(app.pages, target: target, maxAge: 30)
         }
     }
 
@@ -78,7 +92,7 @@ struct LibraryView: View {
                     Button {
                         withAnimation(.spring(duration: 0.3)) { tab = t }
                     } label: {
-                        Label(t.rawValue, systemImage: t.symbol)
+                        Label(t.title, systemImage: t.symbol)
                             .font(.system(size: 13, weight: .semibold))
                             .padding(.horizontal, 14).padding(.vertical, 8)
                             .foregroundStyle(tab == t ? .white : .primary)
@@ -94,10 +108,10 @@ struct LibraryView: View {
     }
 
     @ViewBuilder private var content: some View {
-        if loader.isLoading || loader.loadedTarget?.browseId != tab.browseId {
+        if loader.loadedTarget != target || loader.isLoading {
             LoadingView()
         } else if let err = loader.error {
-            ErrorView(message: err) { Task { await loader.load(app, target: BrowseTarget(browseId: tab.browseId), force: true) } }
+            ErrorView(message: err) { Task { await loader.load(app.pages, target: target) } }
         } else if let page = loader.page {
             if tab == .playlists {
                 LikedMusicBanner().padding(.horizontal, Theme.pagePadding)
@@ -107,11 +121,12 @@ struct LibraryView: View {
                                        description: Text("Items you save on YouTube Music will show up here."))
                     .frame(maxWidth: .infinity, minHeight: 280)
             }
-            if tab == .songs, let songs = page.shelves.first(where: { $0.style == .list })?.items, !songs.isEmpty {
+            if tab == .songs, let shelf = page.shelves.first(where: { $0.style == .list }), !shelf.items.isEmpty {
+                let source = String(localized: "Library songs")
                 HStack(spacing: 12) {
-                    PlayCircleButton(size: 50) { app.player.play(items: songs, source: "Library songs") }
+                    PlayCircleButton(size: 50) { app.player.play(items: shelf.items, source: source, continuation: shelf.continuation) }
                     GlassIconButton(systemName: "shuffle", size: 40, help: "Shuffle") {
-                        app.player.shufflePlay(items: songs, source: "Library songs")
+                        app.player.shufflePlay(items: shelf.items, source: source, continuation: shelf.continuation)
                     }
                 }
                 .padding(.horizontal, Theme.pagePadding)
@@ -123,10 +138,7 @@ struct LibraryView: View {
                 } else {
                     ShelfView(shelf: shelf, playsAsList: tab == .songs)
                 }
-                if shelf.continuation != nil {
-                    ProgressView().frame(maxWidth: .infinity)
-                        .task(id: shelf.items.count) { await loader.loadMoreItems(app, shelfID: shelf.id) }
-                }
+                LoadMoreRow(loader: loader, shelfID: shelf.id)
             }
         }
     }
@@ -144,7 +156,7 @@ private struct LikedMusicBanner: View {
 
     var body: some View {
         Button {
-            app.selection = .collection(BrowseTarget(browseId: "VLLM"), title: "Liked Music")
+            app.selection = .collection(BrowseTarget(browseId: "VLLM"), title: String(localized: "Liked Music"))
         } label: {
             HStack(spacing: 18) {
                 Image(systemName: "heart.fill")

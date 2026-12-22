@@ -5,24 +5,19 @@ import YTMusicKit
 /// Bridges playback state to Control Center, the menu bar Now Playing widget
 /// and hardware media keys.
 @MainActor
-final class NowPlayingCenter {
+final class NowPlayingCenter: NowPlayingReporting {
     private var artworkURL: URL?
     private var artwork: MPMediaItemArtwork?
-    private var lastItemId: String?
+    /// The entry in the queue that is shown.
+    private var shown: PlayQueue.Entry?
 
     func configureCommands(_ player: PlaybackController) {
         let c = MPRemoteCommandCenter.shared()
         c.playCommand.addTarget { [weak player] _ in player?.remotePlay(from: "the system"); return .success }
         c.pauseCommand.addTarget { [weak player] _ in player?.pause(); return .success }
         c.togglePlayPauseCommand.addTarget { [weak player] _ in player?.remoteTogglePlayPause(from: "the system"); return .success }
-        c.nextTrackCommand.addTarget { [weak player] _ in
-            if PlayerEngine.debug { NSLog("[remote] nextTrack") }
-            player?.next(); return .success
-        }
-        c.previousTrackCommand.addTarget { [weak player] _ in
-            if PlayerEngine.debug { NSLog("[remote] previousTrack") }
-            player?.previous(); return .success
-        }
+        c.nextTrackCommand.addTarget { [weak player] _ in player?.next(); return .success }
+        c.previousTrackCommand.addTarget { [weak player] _ in player?.previous(); return .success }
         c.changePlaybackPositionCommand.addTarget { [weak player] e in
             guard let e = e as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
             player?.seek(to: e.positionTime)
@@ -50,15 +45,15 @@ final class NowPlayingCenter {
         }
     }
 
-    func update(_ p: PlaybackController, onlyTime: Bool = false) {
+    func update(_ p: PlaybackController, onlyTime: Bool) {
         let center = MPNowPlayingInfoCenter.default()
-        guard let item = p.current else {
+        guard let entry = p.queue.current else {
             center.nowPlayingInfo = nil
             center.playbackState = .stopped
-            lastItemId = nil
+            shown = nil
             return
         }
-        if onlyTime, lastItemId == item.id, var info = center.nowPlayingInfo {
+        if onlyTime, shown == entry, var info = center.nowPlayingInfo {
             info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = p.time(at: .now)
             info[MPMediaItemPropertyPlaybackDuration] = p.duration
             info[MPNowPlayingInfoPropertyPlaybackRate] = p.isPlaying ? 1.0 : 0.0
@@ -66,7 +61,8 @@ final class NowPlayingCenter {
             center.playbackState = p.isPlaying ? .playing : .paused
             return
         }
-        lastItemId = item.id
+        let item = entry.item
+        shown = entry
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: item.title,
             MPMediaItemPropertyArtist: item.artistLine,

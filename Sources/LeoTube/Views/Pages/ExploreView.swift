@@ -9,7 +9,7 @@ struct ExploreView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 34) {
-                PageTitle(title: "Explore", subtitle: "New releases, charts and every mood in music.")
+                PageTitle(title: String(localized: "Explore"), subtitle: String(localized: "New releases, charts and every mood in music."))
                 if let page = loader.page {
                     let (tiles, rest) = split(page.shelves)
                     if let tiles {
@@ -19,7 +19,7 @@ struct ExploreView: View {
                         ShelfView(shelf: shelf, navigationRows: 2)
                     }
                 } else if let err = loader.error {
-                    ErrorView(message: err) { Task { await loader.load(app, target: target, force: true) } }
+                    ErrorView(message: err) { Task { await loader.load(app.pages, target: target) } }
                 } else {
                     HomeSkeleton()
                 }
@@ -28,7 +28,7 @@ struct ExploreView: View {
             .padding(.bottom, 40)
         }
         .background(alignment: .top) { PageGlow(color: Color(red: 0.35, green: 0.3, blue: 0.95)) }
-        .task(id: app.sessionID) { await loader.load(app, target: target) }
+        .task(id: app.pages.key(target)) { await loader.load(app.pages, target: target) }
     }
 
     /// The untitled navigation shelf at the top becomes large tiles.

@@ -10,7 +10,7 @@ struct QueuePanel: View {
         @Bindable var app = app
         VStack(spacing: 0) {
             Picker("", selection: $app.inspectorTab) {
-                ForEach(InspectorTab.allCases) { Text($0.rawValue).tag($0) }
+                ForEach(InspectorTab.allCases) { Text($0.title).tag($0) }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
@@ -36,8 +36,8 @@ struct QueuePopover: View {
             HStack(alignment: .firstTextBaseline) {
                 Text("Queue").font(.system(size: 17, weight: .bold))
                 Spacer()
-                if !p.upNext.isEmpty {
-                    Text("\(p.upNext.count) up next")
+                if p.queue.hasNext {
+                    Text("\(p.queue.upNextCount) up next")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
@@ -63,10 +63,10 @@ struct QueueList: View {
         } else {
             ScrollViewReader { proxy in
             List {
-                if !p.played.isEmpty {
+                if p.index > 0 {
                     Section("Played") {
-                        ForEach(Array(p.played.enumerated()), id: \.element.id) { offset, item in
-                            QueueRow(item: item, isCurrent: false, isPlayed: true)
+                        ForEach(Array(p.queue.played.enumerated()), id: \.element.id) { offset, entry in
+                            QueueRow(item: entry.item, isCurrent: false, isPlayed: true)
                                 .contentShape(Rectangle())
                                 .onTapGesture(count: 2) { p.jump(to: offset) }
                                 .contextMenu {
@@ -75,8 +75,9 @@ struct QueueList: View {
                                         p.remove(at: IndexSet(integer: offset))
                                     }
                                     Divider()
-                                    ItemMenu(item: item)
+                                    ItemMenu(item: entry.item)
                                 }
+                                .actsAsButton { p.jump(to: offset) }
                         }
                     }
                 }
@@ -86,10 +87,10 @@ struct QueueList: View {
                             .id(Self.currentRowID)
                     }
                 }
-                if !p.upNext.isEmpty {
+                if p.queue.hasNext {
                 Section {
-                    ForEach(Array(p.upNext.enumerated()), id: \.element.id) { offset, item in
-                        QueueRow(item: item, isCurrent: false)
+                    ForEach(Array(p.queue.upNext.enumerated()), id: \.element.id) { offset, entry in
+                        QueueRow(item: entry.item, isCurrent: false)
                             .contentShape(Rectangle())
                             .onTapGesture(count: 2) { p.jump(to: p.index + 1 + offset) }
                             .contextMenu {
@@ -98,8 +99,9 @@ struct QueueList: View {
                                     p.remove(at: IndexSet(integer: p.index + 1 + offset))
                                 }
                                 Divider()
-                                ItemMenu(item: item)
+                                ItemMenu(item: entry.item)
                             }
+                            .actsAsButton { p.jump(to: p.index + 1 + offset) }
                     }
                     .onMove { from, to in
                         let base = p.index + 1
@@ -110,14 +112,12 @@ struct QueueList: View {
                     }
                 } header: {
                     HStack {
-                        Text(p.sourceTitle.map { "Next · \($0)" } ?? "Next Up").lineLimit(1)
+                        Text(p.sourceTitle.map { String(localized: "Next · \($0)") } ?? String(localized: "Next Up")).lineLimit(1)
                         Spacer()
-                        if !p.upNext.isEmpty {
-                            Button("Clear") { withAnimation { p.clearUpNext() } }
-                                .buttonStyle(.plain)
-                                .foregroundStyle(.secondary)
-                                .padding(.trailing, 10)
-                        }
+                        Button("Clear") { withAnimation { p.clearUpNext() } }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                            .padding(.trailing, 10)
                     }
                 }
                 }
@@ -138,7 +138,7 @@ struct QueueList: View {
             // Open at the current song, with the last played track peeking in
             // above it so the (scrollable) history is discoverable.
             .task { scrollToCurrent(proxy, p) }
-            .onChange(of: p.index) { withAnimation(.smooth) { scrollToCurrent(proxy, p) } }
+            .onChange(of: p.queue.current?.id) { withAnimation(.smooth) { scrollToCurrent(proxy, p) } }
             }
         }
     }
@@ -146,8 +146,8 @@ struct QueueList: View {
     private static let currentRowID = "queue-current"
 
     private func scrollToCurrent(_ proxy: ScrollViewProxy, _ p: PlaybackController) {
-        if let last = p.played.last {
-            proxy.scrollTo(last.id, anchor: .top)
+        if p.index > 0 {
+            proxy.scrollTo(p.queue.entries[p.index - 1].id, anchor: .top)
         } else {
             proxy.scrollTo(Self.currentRowID, anchor: .top)
         }
@@ -160,11 +160,15 @@ struct QueueRow: View {
     let isCurrent: Bool
     var isPlayed = false
 
-    /// Development aid for the scroll test.
+    #if LEOTUBE_TOOLS
+    /// For the scroll test.
     nonisolated(unsafe) static var debugBodyCount = 0
+    #endif
 
     var body: some View {
+        #if LEOTUBE_TOOLS
         let _ = Self.debugBodyCount += 1
+        #endif
         HStack(spacing: 10) {
             ZStack {
                 ArtworkView(artwork: item.artwork, size: 96, cornerRadius: 5).frame(width: 40, height: 40)
@@ -222,6 +226,9 @@ struct LyricsView: View {
                 ContentUnavailableView("No lyrics", systemImage: "quote.bubble",
                                        description: Text("Lyrics aren’t available for this song."))
                     .frame(maxHeight: .infinity)
+            case .failed:
+                ErrorView(title: "Couldn’t load the lyrics") { p.retryLyrics() }
+                    .frame(maxHeight: .infinity)
             case .idle:
                 if p.current == nil {
                     ContentUnavailableView("Nothing playing", systemImage: "music.note")
@@ -231,21 +238,28 @@ struct LyricsView: View {
                 }
             }
         }
-        .onAppear { p.wantsLyrics = true }
-        .onDisappear { p.wantsLyrics = false }
-        .onChange(of: p.current?.videoId) { p.loadLyricsIfNeeded() }
+        .onAppear { p.lyricsAppeared() }
+        .onDisappear { p.lyricsDisappeared() }
     }
 }
 
 struct RelatedView: View {
     @Environment(AppModel.self) private var app
-    @State private var page: BrowsePage?
-    @State private var loadedId: String?
+    @State private var loader = PageLoader()
 
     var body: some View {
-        let rid = app.player.relatedBrowseId
+        let p = app.player
+        let target = p.relatedBrowseId.map { BrowseTarget(browseId: $0) }
         Group {
-            if let page {
+            if p.current == nil {
+                ContentUnavailableView("Nothing playing", systemImage: "music.note")
+            } else if p.trackInfo == .failed {
+                ErrorView(title: "Couldn’t load related music") { p.loadTrackInfo() }
+            } else if p.trackInfo == .loaded, target == nil {
+                ContentUnavailableView("No related music", systemImage: "music.note.list")
+            } else if let target, loader.loadedTarget == target, let error = loader.error {
+                ErrorView(title: "Couldn’t load related music", message: error) { Task { await loader.load(app.pages, target: target) } }
+            } else if let target, loader.loadedTarget == target, let page = loader.page {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 18) {
                         ForEach(page.shelves.filter { $0.style != .description }) { shelf in
@@ -258,17 +272,15 @@ struct RelatedView: View {
                     .padding(.horizontal, 8)
                     .padding(.bottom, 20)
                 }
-            } else if app.player.current == nil {
-                ContentUnavailableView("Nothing playing", systemImage: "music.note").frame(maxHeight: .infinity)
             } else {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                ProgressView()
             }
         }
-        .task(id: rid) {
-            guard let rid, rid != loadedId else { return }
-            page = nil
-            page = try? await app.client.browse(rid)
-            loadedId = rid
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // A queue restored at launch hasn't asked yet.
+        .task(id: p.queue.current?.id) { p.loadTrackInfo() }
+        .task(id: target.map(app.pages.key)) {
+            if let target { await loader.load(app.pages, target: target) }
         }
     }
 }

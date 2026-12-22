@@ -24,14 +24,9 @@ struct HomeView: View {
                     ForEach(page.shelves) { shelf in
                         ShelfView(shelf: shelf)
                     }
-                    if page.continuation != nil {
-                        ProgressView()
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 30)
-                            .task { await loader.loadMore(app) }
-                    }
+                    LoadMoreRow(loader: loader)
                 } else if let err = loader.error {
-                    ErrorView(message: err) { Task { await loader.load(app, target: target, force: true) } }
+                    ErrorView(message: err) { Task { await loader.load(app.pages, target: target) } }
                 } else {
                     HomeSkeleton()
                 }
@@ -46,17 +41,23 @@ struct HomeView: View {
                 .ignoresSafeArea(edges: .top)
                 .allowsHitTesting(false)
         }
-        .task(id: TaskKey(target: target, session: app.sessionID)) {
-            await loader.load(app, target: target)
+        .task(id: app.pages.key(target)) {
+            await loader.load(app.pages, target: target)
             refreshFeatured()
         }
         .onChange(of: app.auth.account?.name) { refreshFeatured() }
     }
 
+    private var welcome: String {
+        guard let name = app.auth.account?.name else { return greeting() }
+        return String(localized: "\(greeting()), \(name.split(separator: " ").first.map(String.init) ?? name)",
+                      comment: "The time of day's greeting, and the user's first name")
+    }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(greeting() + (app.auth.account.map { ", " + ($0.name.split(separator: " ").first.map(String.init) ?? $0.name) } ?? ""))
+                Text(welcome)
                     .font(.system(size: 34, weight: .heavy))
                     .tracking(-0.5)
                 Text(app.auth.isSignedIn ? "Your personal mix of music, picked for you." : "Sign in for recommendations tuned to your taste.")
@@ -110,13 +111,6 @@ struct HomeView: View {
             featured = Self.pickFeatured(page, accountName: app.auth.account?.name)
         }
     }
-}
-
-struct TaskKey: Hashable {
-    var target: BrowseTarget
-    var session: UUID
-    /// Set by library lists, which change while the app is running.
-    var revision = 0
 }
 
 /// Mood filter chips on Liquid Glass.
@@ -234,6 +228,7 @@ struct HeroCard: View {
         .onHover { h in withAnimation(.spring(duration: 0.35)) { hovering = h } }
         .onTapGesture { app.open(item) }
         .contextMenu { ItemMenu(item: item) }
+        .actsAsButton { app.open(item) }
     }
 }
 

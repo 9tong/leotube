@@ -25,12 +25,12 @@ struct ArtistView: View {
                         .padding(.top, 22)
                     if let top = topSongs {
                         VStack(alignment: .leading, spacing: 8) {
-                            SectionHeader(title: top.title.isEmpty ? "Popular" : top.title,
+                            SectionHeader(title: top.title.isEmpty ? String(localized: "Popular") : top.title,
                                           onMore: top.more.map { e in { app.handle(e, title: top.title) } })
                                 .padding(.horizontal, 12)
                             ForEach(Array(top.items.enumerated()), id: \.element.id) { idx, item in
                                 TrackRow(item: item, number: idx + 1, showAlbum: true, onPlay: {
-                                    app.player.play(items: top.items, startAt: idx, source: "\(header.title) · Top songs")
+                                    app.player.play(items: top.items, startAt: idx, source: String(localized: "\(header.title) · Top songs"))
                                 })
                             }
                         }
@@ -38,7 +38,7 @@ struct ArtistView: View {
                     }
                     ForEach(page.shelves.filter { $0.id != topSongs?.id }) { shelf in
                         if shelf.style == .description {
-                            DescriptionShelf(shelf: Shelf(id: shelf.id, title: shelf.title.isEmpty ? "About" : shelf.title,
+                            DescriptionShelf(shelf: Shelf(id: shelf.id, title: shelf.title.isEmpty ? String(localized: "About") : shelf.title,
                                                           style: .description, items: [], text: shelf.text))
                         } else {
                             ShelfView(shelf: shelf)
@@ -103,6 +103,10 @@ struct ArtistView: View {
         .padding(.bottom, 4)
     }
 
+    private func setSubscribed(_ subscribed: Bool, _ channel: String) {
+        if app.requireSignIn() { app.library.setSubscribed(subscribed, channelId: channel, name: header.title) }
+    }
+
     private var actions: some View {
         HStack(spacing: 14) {
             PlayCircleButton(size: 58) {
@@ -110,9 +114,10 @@ struct ArtistView: View {
                 else if let top = topSongs { app.player.play(items: top.items, source: header.title) }
             }
             .help("Shuffle play")
+            .accessibilityLabel("Shuffle play")
             if let r = header.radio {
                 Button {
-                    app.player.play(target: r, source: "\(header.title) Radio")
+                    app.player.play(target: r, source: String(localized: "Radio · \(header.title)"))
                 } label: {
                     Label("Radio", systemImage: "dot.radiowaves.left.and.right")
                         .font(.system(size: 13, weight: .semibold))
@@ -122,10 +127,10 @@ struct ArtistView: View {
                 .glassEffect(.regular.interactive(), in: Capsule())
             }
             if let channel = header.channelId {
-                let isSub = app.savedChanges[channel] ?? header.subscribed ?? false
+                let isSub = app.library.isSaved(id: channel, known: header.subscribed)
                 if isSub {
                     Button {
-                        app.setSubscribed(false, channelId: channel, name: header.title)
+                        setSubscribed(false, channel)
                     } label: {
                         Label("Subscribed", systemImage: "checkmark")
                             .font(.system(size: 13, weight: .semibold))
@@ -135,7 +140,7 @@ struct ArtistView: View {
                     .glassEffect(.regular.interactive(), in: Capsule())
                 } else {
                     Button("Subscribe") {
-                        app.setSubscribed(true, channelId: channel, name: header.title)
+                        setSubscribed(true, channel)
                     }
                     .buttonStyle(AccentCapsuleStyle())
                 }

@@ -1,5 +1,6 @@
 import AppKit
 import CoreImage
+import ImageIO
 import SwiftUI
 import YTMusicKit
 
@@ -8,7 +9,8 @@ actor ImagePipeline {
     static let shared = ImagePipeline()
 
     private let session: URLSession
-    private let memory = NSCache<NSURL, NSImage>()
+    /// Thread-safe, and read by views without waiting for the actor.
+    private nonisolated(unsafe) let memory = NSCache<NSURL, NSImage>()
     private var inflight: [URL: Task<NSImage?, Never>] = [:]
     private var colors: [URL: NSColor] = [:]
     private let ciContext = CIContext(options: [.workingColorSpace: NSNull()])
@@ -20,7 +22,7 @@ actor ImagePipeline {
         cfg.urlCache = URLCache(memoryCapacity: 64 << 20, diskCapacity: 512 << 20, directory: cacheDir)
         cfg.requestCachePolicy = .returnCacheDataElseLoad
         session = URLSession(configuration: cfg)
-        memory.countLimit = 600
+        memory.totalCostLimit = 192 << 20
     }
 
     nonisolated func cached(_ url: URL) -> NSImage? {
@@ -30,15 +32,29 @@ actor ImagePipeline {
     func image(for url: URL) async -> NSImage? {
         if let img = memory.object(forKey: url as NSURL) { return img }
         if let t = inflight[url] { return await t.value }
-        let task = Task<NSImage?, Never> { [session] in
-            guard let (data, _) = try? await session.data(from: url), let img = NSImage(data: data) else { return nil }
-            return img
+        let task = Task.detached(priority: .userInitiated) { [session] () -> NSImage? in
+            guard let (data, _) = try? await session.data(from: url) else { return nil }
+            return Self.decode(data)
         }
         inflight[url] = task
         let img = await task.value
         inflight[url] = nil
-        if let img { memory.setObject(img, forKey: url as NSURL) }
+        if let img { memory.setObject(img, forKey: url as NSURL, cost: Int(img.size.width * img.size.height) * 4) }
         return img
+    }
+
+    /// Decodes the picture here, not when it's first drawn (on the main
+    /// thread, in the middle of scrolling), and no larger than any view needs:
+    /// some covers are 3000 pixels wide, 36 MB each once decoded.
+    private nonisolated static func decode(_ data: Data) -> NSImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceShouldCacheImmediately: true,
+                  kCGImageSourceThumbnailMaxPixelSize: 1600,
+              ] as CFDictionary) else { return nil }
+        return NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
     }
 
     /// A vivid-but-dark average color, suited to page backgrounds.
@@ -98,6 +114,7 @@ struct ArtworkView: View {
             guard let url else { image = nil; return }
             if let c = ImagePipeline.shared.cached(url) { image = c; return }
             let img = await ImagePipeline.shared.image(for: url)
+            guard !Task.isCancelled else { return } // it shows another picture by now
             withAnimation(.easeOut(duration: 0.25)) { image = img }
         }
     }

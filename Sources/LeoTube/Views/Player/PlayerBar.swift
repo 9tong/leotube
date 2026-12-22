@@ -82,6 +82,7 @@ struct PlayerBar: View {
                 }
                 .buttonStyle(PressScaleStyle())
                 .help("Open Now Playing")
+        .accessibilityLabel("Open Now Playing")
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
@@ -143,6 +144,7 @@ struct PlayerBar: View {
             .buttonStyle(PressScaleStyle())
             .disabled(app.player.current == nil)
             .help("Full Screen Player")
+        .accessibilityLabel("Full Screen Player")
         }
     }
 
@@ -159,12 +161,13 @@ struct PlayerBar: View {
         }
         .buttonStyle(PressScaleStyle())
         .help("Queue")
+        .accessibilityLabel("Queue")
         .popover(isPresented: $app.showQueuePopover, arrowEdge: .top) {
             QueuePopover().environment(app)
         }
     }
 
-    private func panelButton(_ symbol: String, tab: InspectorTab, help: String) -> some View {
+    private func panelButton(_ symbol: String, tab: InspectorTab, help: LocalizedStringKey) -> some View {
         let active = app.showInspector && app.inspectorTab == tab
         return Button {
             withAnimation(.spring(duration: 0.35)) { app.toggleInspector(tab) }
@@ -176,6 +179,7 @@ struct PlayerBar: View {
         }
         .buttonStyle(PressScaleStyle())
         .help(help)
+        .accessibilityLabel(help)
     }
 }
 
@@ -190,6 +194,7 @@ private struct MiniTransport: View {
                 Image(systemName: "backward.fill").font(.system(size: 14, weight: .semibold)).frame(width: 26, height: 26)
             }
             .buttonStyle(PressScaleStyle())
+            .help("Previous").accessibilityLabel("Previous")
             Button { p.togglePlayPause() } label: {
                 ZStack {
                     Circle().fill(.white)
@@ -206,10 +211,12 @@ private struct MiniTransport: View {
                 .frame(width: 34, height: 34)
             }
             .buttonStyle(PressScaleStyle())
+            .help(p.isPlaying ? "Pause" : "Play").accessibilityLabel(p.isPlaying ? "Pause" : "Play")
             Button { p.next() } label: {
                 Image(systemName: "forward.fill").font(.system(size: 14, weight: .semibold)).frame(width: 26, height: 26)
             }
             .buttonStyle(PressScaleStyle())
+            .help("Next").accessibilityLabel("Next")
         }
         .disabled(p.current == nil)
     }

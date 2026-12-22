@@ -85,7 +85,7 @@ struct WelcomeView: View {
         .onAppear { withAnimation(.spring(duration: 0.9, bounce: 0.3).delay(0.1)) { phase = true } }
     }
 
-    private func feature(_ symbol: String, _ title: String, _ text: String) -> some View {
+    private func feature(_ symbol: String, _ title: LocalizedStringKey, _ text: LocalizedStringKey) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Image(systemName: symbol).font(.system(size: 18, weight: .semibold)).foregroundStyle(.white)
             Text(title).font(.system(size: 14, weight: .bold)).foregroundStyle(.white)

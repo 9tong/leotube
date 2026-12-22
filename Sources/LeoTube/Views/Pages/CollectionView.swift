@@ -19,6 +19,8 @@ struct CollectionView: View {
     private var header: PageHeader { page.header ?? PageHeader(kind: .playlist, title: "") }
     private var trackShelf: Shelf? { page.shelves.first { $0.style == .list } }
     private var tracks: [MediaItem] { trackShelf?.items ?? [] }
+    /// Where the songs that aren't loaded yet come from.
+    private var rest: String? { trackShelf?.continuation }
     private var otherShelves: [Shelf] { page.shelves.filter { $0.id != trackShelf?.id } }
     private var isAlbum: Bool { header.kind == .album }
     private var isPlayingThis: Bool {
@@ -35,17 +37,7 @@ struct CollectionView: View {
                     .padding(.vertical, 22)
                 trackList
                     .padding(.horizontal, Theme.pagePadding - 12)
-                if let shelf = trackShelf, shelf.continuation != nil {
-                    ProgressView().frame(maxWidth: .infinity).padding()
-                        .task(id: shelf.items.count) { await loader.loadMoreItems(app, shelfID: shelf.id) }
-                }
-                if let note = footnote {
-                    Text(note)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, Theme.pagePadding)
-                        .padding(.top, 18)
-                }
+                if let shelf = trackShelf { LoadMoreRow(loader: loader, shelfID: shelf.id) }
                 VStack(alignment: .leading, spacing: 34) {
                     ForEach(otherShelves) { ShelfView(shelf: $0) }
                 }
@@ -64,7 +56,7 @@ struct CollectionView: View {
         .navigationTitle(header.title)
         .confirmationDialog("Delete “\(header.title)”?", isPresented: $confirmDelete) {
             Button("Delete Playlist", role: .destructive) {
-                if let pid = header.playlistId { app.deletePlaylist(pid, title: header.title) }
+                if let pid = header.playlistId { app.library.deletePlaylist(pid, title: header.title) }
             }
         } message: {
             Text("This permanently deletes the playlist from your YouTube Music library.")
@@ -152,12 +144,7 @@ struct CollectionView: View {
     }
 
     private var typeLine: String {
-        (header.subtitle ?? (isAlbum ? "Album" : "Playlist")).uppercased()
-    }
-
-    private var footnote: String? {
-        guard isAlbum, let d = header.description, d.contains("℗") || d.contains("©") else { return nil }
-        return nil
+        (header.subtitle ?? (isAlbum ? String(localized: "Album") : String(localized: "Playlist"))).uppercased()
     }
 
     // MARK: Actions
@@ -170,33 +157,31 @@ struct CollectionView: View {
             .keyboardShortcut(.return, modifiers: [])
             GlassIconButton(systemName: "shuffle", size: 44, help: "Shuffle") { playAll(shuffled: true) }
             if let pid = header.playlistId, !header.isEditable {
-                let isSaved = app.savedChanges[pid] ?? header.saved ?? false
+                let isSaved = app.library.isSaved(id: pid, known: header.saved)
                 GlassIconButton(systemName: isSaved ? "checkmark" : "plus", size: 44,
                                 tint: isSaved ? Theme.accent.opacity(0.7) : nil,
                                 help: isSaved ? "Remove from Library" : "Save to Library") {
-                    app.setSaved(!isSaved, playlistId: pid, title: header.title)
+                    if app.requireSignIn() { app.library.setSaved(!isSaved, playlistId: pid, title: header.title) }
                 }
             }
             if header.radio != nil {
                 GlassIconButton(systemName: "dot.radiowaves.left.and.right", size: 44, help: "Start Radio") {
-                    if let r = header.radio { app.player.play(target: r, source: "Radio · \(header.title)") }
+                    if let r = header.radio { app.player.play(target: r, source: String(localized: "Radio · \(header.title)")) }
                 }
             }
             Menu {
-                Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") { app.player.playNext(tracks) }
-                Button("Add to Queue", systemImage: "text.append") { app.player.addToQueue(tracks) }
+                Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") { app.playNext(tracks, continuing: rest) }
+                Button("Add to Queue", systemImage: "text.append") { app.addToQueue(tracks, continuing: rest) }
                 Menu("Add to Playlist", systemImage: "music.note.list") {
-                    Button("New Playlist…", systemImage: "plus") { app.beginNewPlaylist(with: tracks) }
+                    Button("New Playlist…", systemImage: "plus") { app.beginNewPlaylist(with: tracks, continuing: rest) }
                     Divider()
-                    ForEach(app.editablePlaylists) { p in Button(p.title) { app.add(tracks, toPlaylist: p) } }
+                    ForEach(app.library.editablePlaylists) { p in
+                        Button(p.title) { if app.requireSignIn() { app.library.add(tracks, continuing: rest, to: p) } }
+                    }
                 }
                 Divider()
                 if let url = shareURL {
-                    Button("Copy Link", systemImage: "link") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(url.absoluteString, forType: .string)
-                        app.showToast("Link copied")
-                    }
+                    Button("Copy Link", systemImage: "link") { app.copyLink(url) }
                     Button("Open in Browser", systemImage: "safari") { NSWorkspace.shared.open(url) }
                 }
                 if header.isEditable {
@@ -214,6 +199,7 @@ struct CollectionView: View {
             .menuIndicator(.hidden)
             .glassEffect(.regular.interactive(), in: Circle())
             .fixedSize()
+            .accessibilityLabel("More")
             Spacer()
             if app.player.isLoadingQueue { ProgressView().controlSize(.small) }
         }
@@ -225,13 +211,12 @@ struct CollectionView: View {
     }
 
     private func playAll(shuffled: Bool) {
-        if tracks.count >= 1, trackShelf?.continuation == nil || !shuffled {
-            if shuffled { app.player.shufflePlay(items: tracks, source: header.title) }
-            else { app.player.play(items: tracks, startAt: 0, source: header.title) }
-        } else if let s = shuffled ? header.shuffle : header.play {
+        if tracks.isEmpty || (shuffled && rest != nil), let s = shuffled ? header.shuffle : header.play {
             app.player.play(target: s, source: header.title)
-        } else if let p = header.play {
-            app.player.play(target: p, source: header.title, shuffled: shuffled)
+        } else if shuffled {
+            app.player.shufflePlay(items: tracks, source: header.title, continuation: rest)
+        } else {
+            app.player.play(items: tracks, source: header.title, continuation: rest)
         }
     }
 
@@ -248,7 +233,7 @@ struct CollectionView: View {
                 LazyVStack(spacing: 2) {
                     ForEach(Array(tracks.enumerated()), id: \.element.id) { idx, item in
                         TrackRow(item: item, number: idx + 1, showArtwork: !isAlbum, showAlbum: showAlbumColumn,
-                                 onPlay: { app.player.play(items: tracks, startAt: idx, source: header.title) },
+                                 onPlay: { app.player.play(items: tracks, startAt: idx, source: header.title, continuation: rest) },
                                  onRemove: removeAction(for: item))
                     }
                 }
@@ -260,7 +245,7 @@ struct CollectionView: View {
         guard header.isEditable, item.setVideoId != nil, let pid = header.playlistId, let shelf = trackShelf else { return nil }
         return {
             Task {
-                if await app.remove(item, fromPlaylist: pid, target: target) {
+                if await app.library.remove(item, from: pid) {
                     withAnimation { loader.removeItem(item.id, shelfID: shelf.id) }
                 }
             }
