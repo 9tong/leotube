@@ -22,8 +22,11 @@ jobs:
         run: |
           XCODE="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)"
           if [ -n "$XCODE" ]; then sudo xcode-select -s "$XCODE/Contents/Developer"; fi
+      # With the player engine's log, to see why a test failed.
       - name: Run tests
-        run: swift test
+        run: |
+          sw_vers
+          LEOTUBE_DEBUG=1 swift test
       - name: Check translations
         run: scripts/check-strings.sh
 

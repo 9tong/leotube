@@ -49,7 +49,8 @@ struct PlayerEngineTests {
         var state = EngineState()
         var ends = 0
         var opened: [URL] = []
-        var isOffline = false
+        /// Where pages come from instead, when they can't be loaded.
+        var failingURL: URL?
         var onEnd: (() -> Void)?
         private(set) var engine: PlayerEngine!
 
@@ -57,8 +58,7 @@ struct PlayerEngineTests {
             engine = PlayerEngine(dataStore: .nonPersistent()) { [weak self] web, url in
                 guard let self else { return }
                 opened.append(url)
-                // Nothing listens on port 9: refused at once.
-                if isOffline { web.load(URLRequest(url: URL(string: "http://127.0.0.1:9/")!)) }
+                if let failingURL { web.load(URLRequest(url: failingURL)) }
                 else { web.loadHTMLString(PlayerEngineTests.page, baseURL: url) }
             }
             engine.onState = { [weak self] in self?.state = $0 }
@@ -153,12 +153,18 @@ struct PlayerEngineTests {
         #expect(r.opened.contains { $0.absoluteString.contains("watch?v=PRIVATE") })
     }
 
-    @Test func beingOfflineIsReportedAndPlayTriesAgain() async {
+    enum Failure: CaseIterable { case refused, blocked }
+
+    @Test(arguments: Failure.allCases)
+    func aPageThatCantLoadIsReportedAndPlayTriesAgain(_ failure: Failure) async throws {
         let r = Rig()
-        r.isOffline = true
+        switch failure {
+        case .refused: r.failingURL = URL(string: "https://127.0.0.1:\(try unusedPort())/")
+        case .blocked: r.failingURL = URL(string: "http://127.0.0.1:9/") // a port WebKit never opens
+        }
         r.engine.load(videoId: "A", at: 40, reload: false)
         await until("it's reported", timeout: 15) { r.state.problem?.kind == .network }
-        r.isOffline = false
+        r.failingURL = nil
         r.engine.load(videoId: "A", at: 40, reload: true)
         await until("it plays", timeout: 15) { r.state.problem == nil && r.state.time > 39 && !r.state.paused && !r.state.isResuming }
     }
@@ -182,6 +188,21 @@ struct PlayerEngineTests {
         #expect(r.state.paused)
         r.engine.play()
         await until("it plays on", timeout: 20) { r.state.time > 59 && !r.state.paused && !r.state.isResuming }
+    }
+
+    /// A port nothing listens on: the system picks a free one, and it's closed again.
+    private func unusedPort() throws -> UInt16 {
+        let s = socket(AF_INET, SOCK_STREAM, 0)
+        defer { close(s) }
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var size = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let ok = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(s, $0, size) == 0 && getsockname(s, $0, &size) == 0 }
+        }
+        try #require(ok)
+        return UInt16(bigEndian: address.sin_port)
     }
 
     private func kill(_ r: Rig) {
