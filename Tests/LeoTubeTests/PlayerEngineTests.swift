@@ -163,7 +163,13 @@ struct PlayerEngineTests {
         case .blocked: r.failingURL = URL(string: "http://127.0.0.1:9/") // a port WebKit never opens
         }
         r.engine.load(videoId: "A", at: 40, reload: false)
-        await until("it's reported", timeout: 15) { r.state.problem?.kind == .network }
+        switch failure {
+        case .refused: await until("it's reported", timeout: 15) { r.state.problem?.kind == .network }
+        // macOS 26 doesn't say that it blocked the page (27 does), so this is
+        // also a page that never answers: tried again after 8 seconds, and
+        // reported 15 seconds after that.
+        case .blocked: await until("it's reported", timeout: 40) { r.state.problem != nil }
+        }
         r.failingURL = nil
         r.engine.load(videoId: "A", at: 40, reload: true)
         await until("it plays", timeout: 15) { r.state.problem == nil && r.state.time > 39 && !r.state.paused && !r.state.isResuming }
