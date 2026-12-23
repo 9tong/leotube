@@ -1,0 +1,110 @@
+{
+  "fill-specializations" : [
+    {
+      "value" : {
+        "linear-gradient" : [
+          "srgb:0.95500,0.94500,0.92500,1.00000",
+          "srgb:0.83500,0.82000,0.79000,1.00000"
+        ],
+        "orientation" : {
+          "start" : {
+            "x" : 0.5,
+            "y" : 0
+          },
+          "stop" : {
+            "x" : 0.5,
+            "y" : 1
+          }
+        }
+      }
+    },
+    {
+      "appearance" : "dark",
+      "value" : {
+        "linear-gradient" : [
+          "srgb:0.14500,0.14500,0.15300,1.00000",
+          "srgb:0.07800,0.07800,0.08400,1.00000"
+        ],
+        "orientation" : {
+          "start" : {
+            "x" : 0.5,
+            "y" : 0
+          },
+          "stop" : {
+            "x" : 0.5,
+            "y" : 1
+          }
+        }
+      }
+    }
+  ],
+  "groups" : [
+    {
+      "blur-material" : null,
+      "layers" : [
+        {
+          "glass" : false,
+          "image-name-specializations" : [
+            {
+              "value" : "Knob.png"
+            },
+            {
+              "appearance" : "dark",
+              "value" : "KnobDark.png"
+            },
+            {
+              "appearance" : "tinted",
+              "value" : "KnobMono.png"
+            }
+          ],
+          "name" : "Knob"
+        }
+      ],
+      "shadow" : {
+        "kind" : "none",
+        "opacity" : 0
+      },
+      "specular" : false,
+      "translucency" : {
+        "enabled" : false,
+        "value" : 0
+      }
+    },
+    {
+      "blur-material" : null,
+      "layers" : [
+        {
+          "glass" : false,
+          "name" : "Shadow",
+          "image-name-specializations" : [
+            {
+              "value" : "Shadow.png"
+            },
+            {
+              "appearance" : "dark",
+              "value" : "ShadowDark.png"
+            },
+            {
+              "appearance" : "tinted",
+              "value" : "ShadowDark.png"
+            }
+          ]
+        }
+      ],
+      "shadow" : {
+        "kind" : "none",
+        "opacity" : 0
+      },
+      "specular" : false,
+      "translucency" : {
+        "enabled" : false,
+        "value" : 0
+      }
+    }
+  ],
+  "supported-platforms" : {
+    "squares" : [
+      "macOS"
+    ]
+  }
+}

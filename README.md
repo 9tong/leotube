@@ -68,14 +68,15 @@ Every push to `main` runs the tests and builds the DMG on GitHub Actions, and yo
 
 | File | Purpose |
 |---|---|
-| `Resources/AppIcon-source.png` | The original artwork. |
-| `Resources/AppIcon.png` | A 1024×1024 icon with a transparent background, fitted to the macOS icon grid. |
+| `Resources/AppIcon.icon` | The icon, a red aluminium volume knob, in [Icon Composer](https://developer.apple.com/icon-composer/)'s format, so it follows the dark, clear and tinted looks. The build compiles it into the app. |
+| `Resources/AppIcon.png` | Its default look on the macOS icon grid, for this page and the disk image. |
 | `Resources/AppIcon.icns` | Generated from `AppIcon.png` during the build. |
 
-To use new artwork, replace the source file and run:
+`scripts/render-icon.swift` renders the knob with a small path tracer. After changing it, or anything in `AppIcon.icon`, run:
 
 ```bash
-swift scripts/prepare-icon.swift Resources/AppIcon-source.png Resources/AppIcon.png
+swiftc -O scripts/render-icon.swift -o /tmp/render-icon && /tmp/render-icon Resources/AppIcon.icon/Assets
+swift scripts/prepare-icon.swift Resources/AppIcon.icon Resources/AppIcon.png
 ```
 
 ## How it works
